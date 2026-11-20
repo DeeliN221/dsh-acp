@@ -1,0 +1,100 @@
+# Copilot ACP 原型执行报告
+
+日期：2026-11-20（Asia/Shanghai）。状态：原型已实现；协议与真实 DSH 页面上的 synthetic ACP 闭环通过。官方 CLI initialize 通过，官方完整验收因缺登录未完成。
+
+## 目标与边界
+
+使用官方 `copilot --acp --stdio` 与 @agentclientprotocol/sdk，构建可安装 DSH Host + Web 插件面板。不是替换原生聊天后端；DSH 工具、记忆、子智能体不自动继承。复用官方 CLI 订阅登录，不读取 token、不用 Magpie/BYOK、不修改计费设置。
+
+唯一源码 owner：本 NAS 执行会话 session-49b8e95e-3793-4882-a78a-6a4dafa8ca98。任务卡：390e05fb-b89f-45d3-a5cb-0ce91d160b69。仓库分支 feat/copilot-acp-poc。写范围仅本仓库；运行配置、测试工作区与依赖均在本目录。生产服务和 profile 不变。
+
+## 计划
+
+1. 核查原生插件 API、官方 ACP SDK 与 CLI 登录。
+2. 实现进程生命周期、会话/流式事件、逐次权限审批、取消与显示记录重接。
+3. 协议 mock 边界测试、独立 DSH 插件加载和浏览器验证，再完成有登录环境的真实 Copilot 验收。
+4. 打包、记录证据与限制、仅提交本任务文件。
+
+## Checkpoint 1：环境核查
+
+- NAS：PATH 无 copilot，dsh 位于 /app/runtime/node_modules/.bin/dsh；node/pnpm/npm 可用。官方 GitHub ACP 文档 HTTP 200。
+- 原型目录初始不存在，已新建独立 Git 仓库及授权分支。无既有同类仓库文件；同名任务卡即当前 owner 执行，不重复派发。
+- Mac 在线；home/work SSH 不可用，不派发。Mac 验证目录未存在，create 要求已有目录，故先创建专用 bootstrap 会话 session-cf4dc668-8d80-5f5b-89b7-d256030c0fae 于允许根。已派发仅写 dsh-copilot-acp-validation 的核查请求，发送返回超时；随后已查询原历史确认存在事件，不重复发送。
+- 已加载 modern-web-guidance/impeccable；原生 Host RPC/隔离配置研究委派给只读子智能体 b4070cb8-f125-4e16-b308-016099b5f871。
+
+## Checkpoint 2：实现、测试与真实登录门槛
+
+- 已实现官方 ACP SDK 2.8.0 的 Host 客户端、官方子进程 stdio、初始化、新会话、流式事件、逐次权限 allow_once/reject_once、审批 ID/会话/轮次绑定、过期/取消/进程退出失效、显示日志归档。Web 使用原生 ModuleLoader/sidebar main panel，不替换核心聊天。
+- 初次协议测试 8/8 通过：真实 stdio mock 进程，测试拒绝不创建文件、允许创建文件、跨会话/轮次/重复审批拒绝、TTL、取消/退出、归档禁止假 resume、隔离环境不转发 BYOK/token。明确不是官方模型验收。
+- NAS 在本仓库 .runtime/copilot-cli 隔离安装官方 @github/copilot 1.0.114（npm --ignore-scripts，不覆盖全局）。实际官方 --version/--help/login --help 已核查。无 auth status 子命令；使用实际 ACP 初始化/新会话判断认证门槛。
+- 官方 ACP initialize 成功，agentInfo Copilot 1.0.114 / protocolVersion 1；capabilities.loadSession=true、sessionCapabilities.close/list。session/new 实际返回 Authentication required。模型与订阅未确认，未进行模型请求或更改计费。见 evidence/official-probe.json。未执行 login、未读取凭据正文。
+- Mac 专用会话已回报：PATH/常见安装位置均无 Copilot；登录状态未知，未安装。Node v26.6.0，dsh 0.2.2-rc.1，官方域名无认证 HTTPS 探测可达。只创建专用空目录，无其它项目更改。
+- 独立 DSH_HOME/profile 于 .runtime/dsh-home；独立 loopback http://127.0.0.1:3188/，保留原生鉴权。真实 Chromium 已在网页看到左栏 Copilot 入口并打开插件面板；初次 Host RPC 注册暴露 Cordis 注入作用域问题，尚在修复，不能声称网页闭环已通过。
+- NAS 缺浏览器/系统库；Playwright/Chromium 和所需 deb 库均在 .runtime 下载/解压（未系统安装），独立 fontconfig。浏览器测试自动使用本实例新生成登录 URL，认证值不输出/不提交。
+- 只读审查已发现并修复：重复取消 watchdog、initialize关闭竞态、并发创建名额、A→B→A快照竞态与错误遮蔽格式；回归测试待补。
+
+## 验收状态
+
+- 官方 Copilot 1.0.114：initialize 实际成功；session/new 返回 Authentication required。没有选定模型、订阅非BYOK、真实回复或真实工具审批成功证据。
+- 协议 stdio fixture：11项回归通过；允许/拒绝核对实际文件，跨会话/轮次/重复/失效审批、取消、断连、进程退出、并发名额、归档与环境隔离均覆盖。
+- 真正 DSH Web 插件面板（非独立伪页面）：允许/拒绝文件效果、取消、刷新同一活动ACP session、刷新后连续消息、pending审批取消失效、浏览器离线重接已实际点击通过；backend 明确 synthetic。见 evidence/browser-e2e.json 及截图。
+- 没有重发历史模拟恢复；Host/CLI 重启恢复未验证。本版重启只读归档，即使官方 capabilities.loadSession=true 也不据此宣布 resume 可用。
+
+## Checkpoint 3：真实网页闭环与安装产物
+
+已解决真实 DSH 0.2.2-rc.1 RPC 挂载缺陷：Cordis shadow 将依赖检查落到 connection provider 定义域，consumer 的 webServer inject 不足。只读子智能体以真实 Cordis/HostConnectionService 内存复现；bundle 给 connection 条目补 inject [webStartup, webServer]，不覆盖其 config、不修改 runtime 源码。真实实例加载与鉴权 RPC 已核验。记录早期加载失败是排查证据，不是当前状态。
+
+浏览器初次脚本遇到宿主预览/账号引导遮挡与等待状态不足，已通过实际 Escape 关闭弹窗并等待 Host user_message seq/权限按钮消失修正脚本。最终通过结果不是强制DOM点击或替换页面。用户不必登录DeepSeek/API才能用本插件；该宿主默认引导不属于Copilot认证。
+
+桌面实看审批区、流式消息和按钮；移动截图初次被宿主左栏覆盖，不能只因 horizontalOverflow=false 就宣布移动体验合格；后续截图/限制以最终 evidence 为准。插件继承宿主主题、可见焦点和语义控件。暂未做屏幕阅读器/深色主题人工验收。
+
+产品依赖仅官方 ACP SDK；浏览器和官方 CLI 均在 .runtime，不打进bundle，不全局安装。npm pack 已生成 dsh-copilot-acp-0.1.0.tgz，实际安装到本仓库隔离profile并 dump-config 退出0，打包清单见 evidence/package-pack.json。
+
+## 已知限制
+
+- 当前唯一真实阻碍是官方 Copilot 缺认证；Mac也无CLI/已登录证据。用户可在NAS同用户终端运行本仓库 .runtime/copilot-cli/node_modules/.bin/copilot login --device-code，亲自在GitHub官方页面授权；不把任何token给Agent。登录后重新新建会话并补做全部官方验收，核对模型与订阅非BYOK/现有计费设置。
+- 保存日志包含提示/回复/权限rawInput，可能有业务敏感内容；未采集CLI stderr。文件mode600，不提交 .runtime。
+- cwd固定专用目录与逐次审批不是OS沙箱；工具实际路径/命令需要用户审核。既有官方CLI provider/permission配置可能影响行为，未读凭据、未改配置，不能宣称其既有配置已经安全审计。
+- 第一版不提供模型选择UI、重启恢复、DSH工具桥、任意MCP注入、自动批准；只显示官方新会话报告的模型。日志常驻内存/追加文件，无分页清理配额，长会话/生产多用户规模未验收。
+- 单用户owner DSH实例范围；无额外按量付费API，没有调用官方模型完成业务提示。
+
+
+## 最终交付与运行记录
+
+本轮按“缺登录仍完成独立实现/mock/隔离插件验证”的授权分支交付，**官方完整验收未通过**。代码与安装产物不是方案稿：已用tarball实际安装并在独立DSH中验证。最终官方网页探测见 evidence/browser-official.json，官方错误截图 evidence/dsh-official-auth-required.png；synthetic闭环见 evidence/browser-e2e.json（passed=true）。
+
+- 仓库：/data/workspace/projects/dsh-copilot-acp；分支 feat/copilot-acp-poc；提交仅本任务文件。最终 commit 以 git rev-parse HEAD / 本轮交付消息为准；未推送外部仓库。
+- 安装包：dsh-copilot-acp-0.1.0.tgz；SHA-256 ad1daf7871af51f6836facc8f3ac1c2a1323d99ca853773bcd09a52aed12fc87。npm pack清单 evidence/package-pack.json。
+- 最终隔离地址：http://127.0.0.1:3188/（NAS容器loopback，非生产域名；保留DSH鉴权）。运行脚本 scripts/run-isolated.mjs，后台 job bash-320ed1ff42d744ee，**最终backend为官方Copilot**。停止：本DSH会话调用 job_kill(job_id=bash-320ed1ff42d744ee)；脚本向自己子进程转发SIGTERM，不重启/停止生产DSH。若从其他终端启动同一脚本，用该终端Ctrl-C。
+- 本实例首次登录链接只在 .runtime/dsh-web.log；认证值未输出/提交。loopback地址不代表外部设备可直接访问；用户需NAS终端/现有安全隧道。
+- 复现mock（仅隔离profile）：停止本实例后 ACP_POC_BACKEND=mock node scripts/run-isolated.mjs；按README的Playwright依赖环境运行 scripts/browser-e2e.mjs。默认 node scripts/run-isolated.mjs 为官方模式。不能同时争用3188。
+- 最终安装版的浏览器验收检查8项通过、pageerror为空；390px截图关闭宿主侧栏后无横向溢出，移动可见内容已实看。截图发现离线错误恢复后残留，已将transport error独立保存并成功连接时清除，最终回归包含该检查。
+- 架构PlantUML evidence/architecture.md 已经指定NAS校验脚本退出0；独立配置 dump-config 退出0。生产 profiles、runtime/node_modules、Magpie账号及现有NAS/Mac DSH未改动或重启。
+
+### 产物文件树（本任务新增）
+
+```text
+.gitignore
+package.json / package-lock.json / LICENSE
+README.md / REPORT.md / PRODUCT.md / DESIGN.md
+cordis.patch.yml
+src/{manager.mjs,host.mjs,client.js,client.css}
+dist/client.js
+examples/isolated.patch.yml
+scripts/{build.mjs,run-isolated.mjs,probe-official.mjs,check-runtime.mjs}
+scripts/{browser-verify.mjs,browser-e2e.mjs,browser-official.mjs,prepare-browser-libs.sh}
+test/{mock-agent.mjs,manager.test.mjs}
+evidence/{architecture.md,official-probe.json,protocol-tests.json,package-pack.json}
+evidence/{browser-e2e.json,browser-official.json}
+evidence/{dsh-stream.png,dsh-permission.png,dsh-refresh.png,dsh-mobile.png,dsh-official-auth-required.png}
+dsh-copilot-acp-0.1.0.tgz   (可安装产物，不入Git)
+```
+
+### 技能应用
+
+已加载 modern-web-guidance（accessibility）与 impeccable。使用原生label/button、可见focus、36/44px交互尺寸，应用规则“Do size interactive elements to have a target of at least 24x24 CSS pixels”；动态状态用status、错误alert，避免逐token播报。impeccable launcher下载失败，已明确披露并直接检查既有DSH UI、源代码和真实截图，不声称引擎审查完成。
+
+## 来源
+
+- https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server （2026-11-20 工具实际获取）
+- 当前任务完整用户授权与运行时只读核查。

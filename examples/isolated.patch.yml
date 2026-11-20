@@ -1,0 +1,5 @@
+- id: dsh-copilot-acp
+  config:
+    executable: copilot
+    workspaceRoot: ./.runtime/copilot-workspaces
+    stateDir: ./.runtime/copilot-state

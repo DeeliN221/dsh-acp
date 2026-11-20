@@ -1,0 +1,10 @@
+# DSH 0.2.2-rc.1 RPC handle requires webServer at connection provider definition site.
+- id: connection
+  inject: [webStartup, webServer]
+- insert:
+    - id: dsh-copilot-acp
+      name: dsh-copilot-acp
+      config:
+        executable: copilot
+        workspaceRoot: ./.copilot-acp-test/workspaces
+        stateDir: ./.copilot-acp-test/state

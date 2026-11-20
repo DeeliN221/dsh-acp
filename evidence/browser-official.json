@@ -1,0 +1,8 @@
+{
+  "at": "2026-11-20T00:51:52.680Z",
+  "url": "http://127.0.0.1:3188/",
+  "backend": "Official GitHub Copilot CLI 1.0.114",
+  "passed": true,
+  "observed": "Official session/new Authentication required shown in real authenticated DSH plugin panel",
+  "acceptance": "Official prompt/model/subscription/tool acceptance remains incomplete"
+}

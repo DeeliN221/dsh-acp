@@ -1,0 +1,12 @@
+import {spawn} from 'node:child_process';
+import {open,writeFile,mkdir} from 'node:fs/promises';
+import {resolve} from 'node:path';
+await mkdir('.runtime',{recursive:true});
+const mock=process.env.ACP_POC_BACKEND==='mock';
+const root=process.cwd();
+const config={executable:mock?process.execPath:resolve('.runtime/copilot-cli/node_modules/.bin/copilot'),args:mock?[resolve('test/mock-agent.mjs')]:['--acp','--stdio','--no-auto-update','--disable-builtin-mcps','--no-custom-instructions','--log-level','none'],workspaceRoot:resolve('.runtime',mock?'mock-workspaces':'official-workspaces'),stateDir:resolve('.runtime',mock?'mock-state':'official-state')};
+await writeFile('.runtime/backend.patch.json',JSON.stringify([{id:'dsh-copilot-acp',config}]));
+const log=await open('.runtime/dsh-web.log','w',0o600);
+const child=spawn('dsh',['--profile','copilot-acp-poc','--patch',resolve('.runtime/backend.patch.json'),'--host','127.0.0.1','--port','3188','--no-open'],{env:{...process.env,DSH_HOME:process.cwd()+'/.runtime/dsh-home',DSH_TELEMETRY_MODE:'DISABLED'},stdio:['ignore',log.fd,log.fd]});
+for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>child.kill(signal));
+child.on('exit',(code)=>{process.exitCode=code??0;log.close();});

@@ -1,0 +1,21 @@
+{
+  "command": "npm test",
+  "backend": "Synthetic fixture over real stdio; no official model calls",
+  "exitCode": 0,
+  "passed": 11,
+  "failed": 0,
+  "checks": [
+    "initialize/new/stream and archived display",
+    "reject/allow actual filesystem effects",
+    "cross-session/cross-turn/replayed approval rejection",
+    "TTL fail-closed",
+    "active cancellation",
+    "process exit invalidation",
+    "missing executable",
+    "hard parallel session cap",
+    "second cancellation timeout",
+    "close during startup",
+    "no DSH token/BYOK env forwarding"
+  ],
+  "source": "Actual npm test tool output after lifecycle review fixes, 2026-11-20"
+}
