@@ -1,0 +1,11 @@
+{
+  "status": "awaiting_local_mac_keychain_unlock",
+  "goalRoundFirstObserved": 5,
+  "latestProductVersion": "0.1.1",
+  "officialCoreWebAcceptance": "passed on 0.1.0",
+  "latestOfficialRetest": "failed at fresh session creation with Authentication required",
+  "keychainStatusEvidence": "mac-keychain-status.json",
+  "requiredUserAction": "Unlock login keychain normally in macOS; do not send passwords to agent",
+  "noCredentialItemsRead": true,
+  "goalComplete": false
+}
