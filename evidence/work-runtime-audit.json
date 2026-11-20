@@ -1,0 +1,32 @@
+{
+  "observedAt": "2026-11-20T04:32:59.634627+00:00",
+  "cliPath": "/home/zzl/.local/bin/copilot",
+  "cliRealPath": "/home/zzl/.local/opt/node-v26.10.0-linux-x64/lib/node_modules/@github/copilot/npm-loader.js",
+  "credentialContentsRead": false,
+  "globalFilesModified": false,
+  "defaultProvidersFileExists": false,
+  "profiles": [
+    {
+      "path": "/home/zzl/projects/dsh-copilot-acp-validation/.dsh-home/profiles/copilotacp",
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app",
+        "dsh-copilot-acp"
+      ],
+      "installedCopilotBundleVersion": "0.1.1"
+    }
+  ],
+  "officialPackage": {
+    "name": "@github/copilot",
+    "version": "1.0.110",
+    "manifest": "/home/zzl/.local/opt/node-v26.10.0-linux-x64/lib/node_modules/@github/copilot/package.json"
+  },
+  "taskCopilotProcesses": [
+    {
+      "pid": 3028899,
+      "exe": "/home/zzl/.local/opt/node-v26.10.0-linux-x64/lib/node_modules/@github/copilot/node_modules/@github/copilot-linux-x64/copilot",
+      "cwd": "/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/116bd3bb-6238-4e81-8595-072d2618a6a4"
+    }
+  ],
+  "loopback3208Listening": true
+}
