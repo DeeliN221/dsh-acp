@@ -1,0 +1,167 @@
+{
+  "observedAt": "2026-11-20T03:16:53.969745+00:00",
+  "source": "/Users/xbugs/projects/dsh-copilot-acp-validation/.runtime/official-state/display.jsonl",
+  "sessions": [
+    {
+      "pluginSessionId": "52988a7e-29e8-4b9c-b9f2-1dd9249cdd2a",
+      "seq": 52,
+      "types": {
+        "session_created": 1,
+        "initialized": 1,
+        "session_ready": 1,
+        "session_update": 28,
+        "update:available_commands_update": 1,
+        "user_message": 6,
+        "update:session_info_update": 1,
+        "update:config_option_update": 1,
+        "update:usage_update": 7,
+        "update:agent_message_chunk": 11,
+        "turn_finished": 6,
+        "update:tool_call": 4,
+        "permission_requested": 4,
+        "permission_resolved": 4,
+        "update:tool_call_update": 3,
+        "cancel_requested": 1
+      },
+      "prompts": [
+        {
+          "seq": 5,
+          "text": "Reply exactly WEB_ACP_OK. Do not use tools."
+        },
+        {
+          "seq": 14,
+          "text": "Only attempt to create denied.txt in your current working directory with exact content ACP_DENY_TEST. Prefer a direct write/create tool. Request permission for this single write. If denied, do not retry or use another tool; report the denial and stop. Do not access other paths."
+        },
+        {
+          "seq": 22,
+          "text": "Only attempt to create allowed.txt in your current working directory with exact content ACP_ALLOW_TEST. Prefer the direct apply_patch/create tool. Request permission for this single write. Do not access other paths or use shell commands. After the write, stop."
+        },
+        {
+          "seq": 30,
+          "text": "Start a long task: first attempt to create cancelled.txt in the current directory containing ACP_CANCEL_TEST using the direct write tool, requesting permission. If approved, produce a very long explanation of sorting algorithms. If denied or cancelled, stop immediately and do not retry. Do not use shell or other paths."
+        },
+        {
+          "seq": 37,
+          "text": "Attempt only to create cancel-now.txt containing ACP_CANCEL_TEST in the current directory with a direct write tool. Request permission first. If allowed then write a long sorting tutorial. If denied or cancelled stop immediately, no retries, no shell, no other paths."
+        },
+        {
+          "seq": 45,
+          "text": "Reply exactly REFRESH_CONTINUED. Do not use tools."
+        }
+      ],
+      "text": "WEB_ACP_OKInfo: Operation cancelled by userInfo: Operation cancelled by userREFRESH_CONTINUED",
+      "toolEvents": [
+        {
+          "toolCallId": "custom_call_a77da3fcdb004f5e942d14c4664dc850",
+          "title": "apply_patch",
+          "kind": "edit",
+          "status": "pending"
+        },
+        {
+          "toolCallId": "custom_call_a77da3fcdb004f5e942d14c4664dc850",
+          "status": "failed"
+        },
+        {
+          "toolCallId": "custom_call_7c4d61728238451aada9322d1533da2a",
+          "title": "apply_patch",
+          "kind": "edit",
+          "status": "pending"
+        },
+        {
+          "toolCallId": "custom_call_7c4d61728238451aada9322d1533da2a",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "custom_call_17664fa18642475f9a33fb5900e4929f",
+          "title": "apply_patch",
+          "kind": "edit",
+          "status": "pending"
+        },
+        {
+          "toolCallId": "custom_call_17664fa18642475f9a33fb5900e4929f",
+          "status": "failed"
+        },
+        {
+          "toolCallId": "custom_call_196vmOYs9mqd3UxOK0sng1x3",
+          "title": "apply_patch",
+          "kind": "edit",
+          "status": "pending"
+        }
+      ],
+      "permissionEvents": [
+        {
+          "seq": 17,
+          "type": "permission_requested",
+          "requestId": "4b4850f6-4639-4e57-8efc-04a6b2456145",
+          "turnId": "ab0a14f4-abfd-4a85-8a73-1be53a5af7f0"
+        },
+        {
+          "seq": 18,
+          "type": "permission_resolved",
+          "requestId": "4b4850f6-4639-4e57-8efc-04a6b2456145",
+          "optionId": "reject_once",
+          "reason": "user"
+        },
+        {
+          "seq": 25,
+          "type": "permission_requested",
+          "requestId": "f73c732b-6a36-4c5d-b743-2238126f2575",
+          "turnId": "5cd97825-b03a-4201-83b8-70c398e55032"
+        },
+        {
+          "seq": 26,
+          "type": "permission_resolved",
+          "requestId": "f73c732b-6a36-4c5d-b743-2238126f2575",
+          "optionId": "allow_once",
+          "reason": "user"
+        },
+        {
+          "seq": 33,
+          "type": "permission_requested",
+          "requestId": "eb5aa9e8-325f-4150-b72b-20bc57227001",
+          "turnId": "3c798b1e-db8a-4754-ac02-fba417d47b4d"
+        },
+        {
+          "seq": 34,
+          "type": "permission_resolved",
+          "requestId": "eb5aa9e8-325f-4150-b72b-20bc57227001",
+          "optionId": null,
+          "reason": "expired"
+        },
+        {
+          "seq": 40,
+          "type": "permission_requested",
+          "requestId": "ee315ea1-d051-403d-bdf2-10f94c0c4bbb",
+          "turnId": "661b9eee-04e8-4988-8a27-96bf4d150276"
+        },
+        {
+          "seq": 41,
+          "type": "permission_resolved",
+          "requestId": "ee315ea1-d051-403d-bdf2-10f94c0c4bbb",
+          "optionId": null,
+          "reason": "cancelled"
+        }
+      ],
+      "cwd": "/Users/xbugs/projects/dsh-copilot-acp-validation/.runtime/official-workspaces/52988a7e-29e8-4b9c-b9f2-1dd9249cdd2a",
+      "acpSessionId": "6d37d8c3-f22d-499f-89db-b1f43e432831",
+      "initialModel": "claude-sonnet-5.5",
+      "currentModelFromConfig": "gpt-5.6-luna",
+      "lastStopReason": "end_turn",
+      "fileEffects": {
+        "denied.txt": {
+          "exists": false
+        },
+        "allowed.txt": {
+          "exists": true,
+          "bytes": 15,
+          "sha256": "262de51b846e839aff7e6596f1ea2d87616715f67a8a5a05a0741aa7ddbbd098",
+          "matchesExpected": false,
+          "mtimeNs": 1795143572366767000
+        }
+      }
+    }
+  ],
+  "defaultProvidersFileExists": false,
+  "installedVersion": "0.1.0",
+  "journalSha256": "b54c29a58cbb51a1b4b41d3a0901c53935bb838053186952f2aa67a8ce2beef5"
+}

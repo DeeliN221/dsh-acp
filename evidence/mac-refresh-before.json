@@ -1,0 +1,23 @@
+{
+  "id": "52988a7e-29e8-4b9c-b9f2-1dd9249cdd2a",
+  "acpSessionId": "6d37d8c3-f22d-499f-89db-b1f43e432831",
+  "eventCount": 44,
+  "promptCount": 5,
+  "toolEventCount": 7,
+  "files": {
+    "allowed.txt": {
+      "exists": true,
+      "mtimeMs": 1795143572366.767,
+      "content": "ACP_ALLOW_TEST\n"
+    },
+    "denied.txt": {
+      "exists": false
+    },
+    "cancelled.txt": {
+      "exists": false
+    },
+    "cancel-now.txt": {
+      "exists": false
+    }
+  }
+}

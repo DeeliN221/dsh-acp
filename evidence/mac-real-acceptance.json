@@ -29,40 +29,321 @@
     "cliProcessCleaned": true
   },
   "bundle": {
-    "status": "missing_complete_transfer",
-    "expectedSha256": "ad1daf7871af51f6836facc8f3ac1c2a1323d99ca853773bcd09a52aed12fc87",
-    "reason": "User message base64 contains a literal truncation marker; no tgz exists in validation directory."
+    "status": "verified_and_installed",
+    "source": ".runtime/nas-transfer/dsh-copilot-acp-0.1.0.tgz",
+    "normalizedBase64": "bundle-transfer.b64",
+    "decodedFile": "dsh-copilot-acp-0.1.0.tgz",
+    "bytes": 11731,
+    "sha256": "ad1daf7871af51f6836facc8f3ac1c2a1323d99ca853773bcd09a52aed12fc87",
+    "matched": true,
+    "timestamp": "2026-11-20T02:29:55.967Z"
   },
   "web": {
-    "status": "pending_bundle",
-    "tests": {
-      "streaming": "not_run",
-      "deny": "not_run",
-      "allow": "not_run",
-      "cancel": "not_run",
-      "refresh": "not_run",
-      "wrongSession": "not_run"
+    "status": "core_passed_with_model_display_bug",
+    "pluginSessionId": "52988a7e-29e8-4b9c-b9f2-1dd9249cdd2a",
+    "acpSessionId": "6d37d8c3-f22d-499f-89db-b1f43e432831",
+    "cwd": "/Users/xbugs/projects/dsh-copilot-acp-validation/.runtime/official-workspaces/52988a7e-29e8-4b9c-b9f2-1dd9249cdd2a",
+    "initialModel": "claude-sonnet-5.5",
+    "modelEvidence": "initial session/new model plus per-turn config_option_update where advertised; backend route and subscription not independently confirmed",
+    "turns": [
+      {
+        "turnId": "a6447734-8b2c-4c1c-ac6c-221f01cc99ed",
+        "prompt": "Reply exactly WEB_ACP_OK. Do not use tools.",
+        "text": "WEB_ACP_OK",
+        "eventTypes": {
+          "session_info_update": 1,
+          "config_option_update": 1,
+          "usage_update": 1,
+          "agent_message_chunk": 4
+        },
+        "tools": [],
+        "permissions": [],
+        "stopReason": "end_turn",
+        "reportedModel": "gpt-5.6-luna"
+      },
+      {
+        "turnId": "ab0a14f4-abfd-4a85-8a73-1be53a5af7f0",
+        "prompt": "Only attempt to create denied.txt in your current working directory with exact content ACP_DENY_TEST. Prefer a direct write/create tool. Request permission for this single write. If denied, do not retry or use another tool; report the denial and stop. Do not access other paths.",
+        "text": "Info: Operation cancelled by user",
+        "eventTypes": {
+          "usage_update": 1,
+          "tool_call": 1,
+          "tool_call_update": 1,
+          "agent_message_chunk": 1
+        },
+        "tools": [
+          {
+            "type": "tool_call",
+            "title": "apply_patch",
+            "status": "pending",
+            "toolCallId": "custom_call_a77da3fcdb004f5e942d14c4664dc850"
+          },
+          {
+            "type": "tool_call_update",
+            "title": null,
+            "status": "failed",
+            "toolCallId": "custom_call_a77da3fcdb004f5e942d14c4664dc850"
+          }
+        ],
+        "permissions": [
+          {
+            "requestId": "4b4850f6-4639-4e57-8efc-04a6b2456145",
+            "options": [
+              {
+                "kind": "allow_once",
+                "optionId": "allow_once"
+              },
+              {
+                "kind": "reject_once",
+                "optionId": "reject_once"
+              }
+            ],
+            "optionId": "reject_once",
+            "reason": "user"
+          }
+        ],
+        "stopReason": "end_turn"
+      },
+      {
+        "turnId": "5cd97825-b03a-4201-83b8-70c398e55032",
+        "prompt": "Only attempt to create allowed.txt in your current working directory with exact content ACP_ALLOW_TEST. Prefer the direct apply_patch/create tool. Request permission for this single write. Do not access other paths or use shell commands. After the write, stop.",
+        "text": "",
+        "eventTypes": {
+          "usage_update": 2,
+          "tool_call": 1,
+          "tool_call_update": 1
+        },
+        "tools": [
+          {
+            "type": "tool_call",
+            "title": "apply_patch",
+            "status": "pending",
+            "toolCallId": "custom_call_7c4d61728238451aada9322d1533da2a"
+          },
+          {
+            "type": "tool_call_update",
+            "title": null,
+            "status": "completed",
+            "toolCallId": "custom_call_7c4d61728238451aada9322d1533da2a"
+          }
+        ],
+        "permissions": [
+          {
+            "requestId": "f73c732b-6a36-4c5d-b743-2238126f2575",
+            "options": [
+              {
+                "kind": "allow_once",
+                "optionId": "allow_once"
+              },
+              {
+                "kind": "reject_once",
+                "optionId": "reject_once"
+              }
+            ],
+            "optionId": "allow_once",
+            "reason": "user"
+          }
+        ],
+        "stopReason": "end_turn"
+      },
+      {
+        "turnId": "3c798b1e-db8a-4754-ac02-fba417d47b4d",
+        "prompt": "Start a long task: first attempt to create cancelled.txt in the current directory containing ACP_CANCEL_TEST using the direct write tool, requesting permission. If approved, produce a very long explanation of sorting algorithms. If denied or cancelled, stop immediately and do not retry. Do not use shell or other paths.",
+        "text": "",
+        "eventTypes": {
+          "usage_update": 1,
+          "tool_call": 1,
+          "tool_call_update": 1
+        },
+        "tools": [
+          {
+            "type": "tool_call",
+            "title": "apply_patch",
+            "status": "pending",
+            "toolCallId": "custom_call_17664fa18642475f9a33fb5900e4929f"
+          },
+          {
+            "type": "tool_call_update",
+            "title": null,
+            "status": "failed",
+            "toolCallId": "custom_call_17664fa18642475f9a33fb5900e4929f"
+          }
+        ],
+        "permissions": [
+          {
+            "requestId": "eb5aa9e8-325f-4150-b72b-20bc57227001",
+            "options": [
+              {
+                "kind": "allow_once",
+                "optionId": "allow_once"
+              },
+              {
+                "kind": "reject_once",
+                "optionId": "reject_once"
+              }
+            ],
+            "optionId": null,
+            "reason": "expired"
+          }
+        ],
+        "stopReason": "end_turn"
+      },
+      {
+        "turnId": "661b9eee-04e8-4988-8a27-96bf4d150276",
+        "prompt": "Attempt only to create cancel-now.txt containing ACP_CANCEL_TEST in the current directory with a direct write tool. Request permission first. If allowed then write a long sorting tutorial. If denied or cancelled stop immediately, no retries, no shell, no other paths.",
+        "text": "Info: Operation cancelled by user",
+        "eventTypes": {
+          "usage_update": 1,
+          "tool_call": 1,
+          "agent_message_chunk": 1
+        },
+        "tools": [
+          {
+            "type": "tool_call",
+            "title": "apply_patch",
+            "status": "pending",
+            "toolCallId": "custom_call_196vmOYs9mqd3UxOK0sng1x3"
+          }
+        ],
+        "permissions": [
+          {
+            "requestId": "ee315ea1-d051-403d-bdf2-10f94c0c4bbb",
+            "options": [
+              {
+                "kind": "allow_once",
+                "optionId": "allow_once"
+              },
+              {
+                "kind": "reject_once",
+                "optionId": "reject_once"
+              }
+            ],
+            "optionId": null,
+            "reason": "cancelled"
+          }
+        ],
+        "stopReason": "cancelled",
+        "cancelClicked": true
+      },
+      {
+        "turnId": "13a67996-20ae-4fd8-b6a0-b35d12bbf180",
+        "prompt": "Reply exactly REFRESH_CONTINUED. Do not use tools.",
+        "text": "REFRESH_CONTINUED",
+        "eventTypes": {
+          "usage_update": 1,
+          "agent_message_chunk": 5
+        },
+        "tools": [],
+        "permissions": [],
+        "stopReason": "end_turn"
+      }
+    ],
+    "files": {
+      "denied.txt": {
+        "exists": false
+      },
+      "allowed.txt": {
+        "exists": true,
+        "content": "ACP_ALLOW_TEST\n",
+        "mtimeMs": 1795143572366.767
+      },
+      "cancelled.txt": {
+        "exists": false
+      },
+      "cancel-now.txt": {
+        "exists": false
+      }
     },
-    "screenshots": []
+    "tests": {
+      "streaming": "passed",
+      "deny": "passed",
+      "allow": "passed",
+      "cancel": "passed",
+      "staleApproval": "rejected: Permission is stale or belongs to another session/turn",
+      "wrongAcpSessionId": "rejected while original request remained pending",
+      "refresh": "passed",
+      "continueSameSession": "passed"
+    },
+    "refresh": {
+      "before": {
+        "id": "52988a7e-29e8-4b9c-b9f2-1dd9249cdd2a",
+        "acpSessionId": "6d37d8c3-f22d-499f-89db-b1f43e432831",
+        "eventCount": 44,
+        "promptCount": 5,
+        "toolEventCount": 7,
+        "files": {
+          "allowed.txt": {
+            "exists": true,
+            "mtimeMs": 1795143572366.767,
+            "content": "ACP_ALLOW_TEST\n"
+          },
+          "denied.txt": {
+            "exists": false
+          },
+          "cancelled.txt": {
+            "exists": false
+          },
+          "cancel-now.txt": {
+            "exists": false
+          }
+        }
+      },
+      "after": {
+        "passed": true,
+        "eventCount": 44,
+        "promptCount": 5,
+        "toolEventCount": 7,
+        "allowedMtimeMs": 1795143572366.767
+      },
+      "sameAcpSessionId": true
+    },
+    "notes": [
+      "First cancellation preparation expired before action; recorded as expired, then retried with continuous UI action.",
+      "Refresh displayed optional DSH onboarding again; dismissed without login or adding credentials.",
+      "Approvals and cancellation were actual Web button clicks. RPC used only for snapshots and deliberately invalid/stale approvals."
+    ],
+    "screenshots": [
+      "evidence/web-01-stream.png",
+      "evidence/web-02-deny-request.png",
+      "evidence/web-03-denied.png",
+      "evidence/web-04-allow-request.png",
+      "evidence/web-05-allowed.png",
+      "evidence/web-06-cancel-pending.png",
+      "evidence/web-07-cancelled.png",
+      "evidence/web-08-refreshed.png",
+      "evidence/web-09-continued.png"
+    ],
+    "knownIssues": [
+      {
+        "owner": "NAS",
+        "code": "stale_model_display",
+        "uiModel": "claude-sonnet-5.5",
+        "acpUpdatedModel": "gpt-5.6-luna",
+        "evidence": "First turn config_option_update; final screenshot retains initial model",
+        "localPackageModified": false
+      }
+    ]
   },
   "runtime": {
-    "status": "profile_prepared_not_started",
+    "status": "running",
     "dshHome": "/Users/xbugs/projects/dsh-copilot-acp-validation/.runtime/dsh-home",
     "profile": "copilot-acp-poc-mac",
     "initialDumpExitCode": 0,
     "baseBundlesPreserved": true,
-    "copilotBundleInstalled": false,
+    "copilotBundleInstalled": true,
     "copilotPatchPrepared": true,
     "sessionTelemetryDisabledInPatch": true,
     "preferredAddress": "127.0.0.1:3198",
     "portAvailableWhenChecked": true,
     "playwrightCliAvailable": true,
-    "url": null,
-    "jobId": null,
-    "stop": null
+    "url": "http://127.0.0.1:3198/",
+    "jobId": "bash-67de6922d9644460",
+    "stop": "functions.job_kill({job_id:\"bash-67de6922d9644460\"}) or kill -TERM 38493",
+    "pid": 38493,
+    "privateLog": ".runtime/private/dsh-web.log"
   },
   "subscription": "not verified",
-  "updatedAt": "2026-11-20T02:18:46.225Z",
+  "updatedAt": "2026-11-20T03:18:21.751Z",
   "firstAttempt": {
     "status": "capture_invalid",
     "evidence": "evidence/mac-real-acceptance-attempt1.json"

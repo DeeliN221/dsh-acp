@@ -138,6 +138,20 @@ Mac后续实际文件还确认：新CLI进程对原SDK会话session/load成功�
 
 新增/变更文件：src/manager.mjs、package.json/package-lock.json、test/mock-agent.mjs、test/manager.test.mjs、scripts/browser-e2e.mjs、scripts/read-mac-artifacts.mjs、scripts/transfer-mac-bundle.mjs，以及本节对应evidence。两个SSH辅助脚本仅用于本任务已授权专用目录的取证/单一收件路径传输，不是通用远端执行服务。
 
+### Checkpoint 8：进程重启后独立复核官方网页闭环
+
+重启后先核对Git（最新9228d58，若干未提交取证脚本/截图仍在）、goal（active但disarmed）和job列表（为空），按用户继续授权resume目标，没有重放未知的写文件/审批调用。Mac任务文件已新增完整网页证据，而旧汇总JSON直到稍后才更新；先读实际Host journal、图片和文件，未把旧pending_bundle状态视为现况。
+
+已直接从专用Mac目录取回并实看真正DSH左栏Copilot面板截图，官方会话6d37d8c3-f22d-499f-89db-b1f43e432831、plugin ID52988a7e-29e8-4b9c-b9f2-1dd9249cdd2a。官方网页prompt实际返回WEB_ACP_OK（4个chunk）；请求apply_patch写denied.txt后真实点reject_once、文件不存在；随后真实点allow_once、allowed.txt实际存在且内容为ACP_ALLOW_TEST加末尾换行（15bytes），不是严格无换行文本，保留该实际差异。
+
+实际journal还显示一次审批自然expired、之后另一次主动cancel，cancelled.txt/cancel-now.txt不存在，旧request审批拒绝。错误ACP session ID审批在原request仍pending时被拒绝。刷新前后promptCount5→5、toolEventCount7→7、eventCount44→44、已写文件mtime不变，后续真实回复REFRESH_CONTINUED仍同ACP session。截图保存evidence/mac-web-{01-stream,02-deny-request,05-allowed,07-cancelled,08-refreshed,09-continued}.png；实际JSON见evidence/mac-real-acceptance.json及mac-mac-web-acceptance.json，刷新原快照另存mac-refresh-before.json/mac-refresh-after.json；Host投影摘要保存mac-host-journal-summary.json。取证脚本仅读任务目录，并过滤thought/_meta，不读取凭据或全局模型配置；默认HOME/.copilot/providers.json仅检查exists=false，没有读内容。
+
+这批官方网页闭环使用安装版0.1.0，实际model更新为gpt-5.6-luna而旧页面显示初值；此已由NAS0.1.1修复且本地13测试/11网页模拟检查通过。0.1.1在Mac的最终新会话/模型详情/刷新复验与官方provider来源判定仍待原会话实际结果，不能把0.1.0截图当作0.1.1通过。
+
+发现原supervisor_remote history接口未开放分页，完整历史含bundle数据时常超时；复用已安装native createRemoteBridge.history的maxMessages=8可只读恢复最近阶段，无修改主管插件/生产服务。最终核查要求用原会话steer（固定幂等requestId copilot-acp-final-model-check-011，本任务.runtime状态独立）聚焦0.1.1和非密钥provider核对，不重跑已通过工具写入。
+
+NAS测试隧道曾被现有SSH multiplex接管；已仅cancel该任务localforward，未停止共享master。随后独立ControlMaster=no/ControlPath=none的托管隧道由重启结束，job列表为空；未假报旧job仍有效。Mac实际独立DSH原job bash-67de6922d9644460、PID38493、http://127.0.0.1:3198/，后续升级以新runtime证据为准；生产DSH不变。
+
 ## 来源
 
 - https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server （2026-11-20 工具实际获取）
