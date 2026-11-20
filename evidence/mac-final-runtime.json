@@ -1,0 +1,29 @@
+{
+  "dshPath": "/Users/xbugs/.local/bin/dsh",
+  "nodePath": "/Users/xbugs/.local/bin/node",
+  "log": [],
+  "setup": {
+    "root": "/Users/xbugs/projects/dsh-copilot-acp-validation/.runtime/nas-final",
+    "profile": "copilot-acp-final",
+    "port": 3199,
+    "installedVersion": "0.1.1",
+    "artifactSha256": "fb49ae72e52d3956bd3908bf4c43ec1113b39a053613d4b510a3a9bf63408fd8",
+    "owner": "NAS session-49b8e95e-3793-4882-a78a-6a4dafa8ca98 only; original Mac verifier has no write scope here"
+  },
+  "pid": 71825,
+  "launchd": {
+    "service": "gui/501/site.xbugs.dsh-copilot-acp-final",
+    "plist": "/Users/xbugs/projects/dsh-copilot-acp-validation/.runtime/nas-final/private/final-launch-agent.plist",
+    "stop": "launchctl bootout gui/501/site.xbugs.dsh-copilot-acp-final",
+    "purpose": "Task isolated verification only; no existing launchd service restarted",
+    "tokenEnvForwarded": false
+  },
+  "providerCheck": {
+    "defaultHomeProvidersFileExists": false,
+    "credentialContentsRead": false,
+    "cliProviderOrTokenEnvironmentForwarded": false,
+    "reason": "Installed manager passes explicit environment whitelist excluding all provider, providers-config and auth-token variables; no provider config argument is used",
+    "billingSettingsChanged": false,
+    "exactPlanNameQueried": false
+  }
+}

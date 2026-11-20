@@ -1,0 +1,11 @@
+{
+  "at": "2026-11-20T04:03:30.789Z",
+  "backend": "Official GitHub Copilot CLI on Mac, installed DSH bundle, browser on NAS over loopback-only SSH tunnel",
+  "url": "http://127.0.0.1:3199/",
+  "installedVersion": "0.1.1",
+  "remotePid": 71825,
+  "providersFileExists": false,
+  "pageErrors": [],
+  "passed": false,
+  "error": "locator.waitFor: Timeout 45000ms exceeded.\nCall log:\n  - waiting for getByText('会话详情', { exact: true }) to be visible\n"
+}

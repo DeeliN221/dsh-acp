@@ -4,6 +4,8 @@ DSH Web **插件面板**，Host 启动官方 `copilot --acp --stdio`。这不是
 
 ## 状态
 
+最新可审阅结论见 [FINAL-REPORT.md](FINAL-REPORT.md)。当前Mac默认钥匙串已锁定（只读API核实），0.1.1官方新会话复验返回Authentication required，尚未通过；需本机正常解锁后继续，不向agent提供密码。既有官方网页成功证据与此次失败分别保留。
+
 已在Mac隔离官方CLI 1.0.114上完成initialize/session/new、真实SDK回复及真正DSH插件网页的流式回复、逐次拒绝/允许文件写入、取消、旧审批拒绝、刷新不重发和同会话续问。NAS本地官方CLI仍缺认证，不能据此推断Mac也需登录。
 
 官方网页完整流程首先验于0.1.0；0.1.1修复实际模型元数据不更新及早期通知丢失，13项协议测试与NAS安装网页11项mock检查已过，Mac最终修正版复验与非BYOK来源核查按REPORT.md最新摘要判断，不能用旧包截图冒充新包已验。模型实际config_option_update报告gpt-5.6-luna，初始session/new曾报告claude-sonnet-5.5。

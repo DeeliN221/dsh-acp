@@ -4,6 +4,8 @@
 
 ## 最新验收摘要（以本节和最新实际产物为准）
 
+0.1.1最后复验遇到已核实的Mac钥匙串锁定：Security.framework只读状态API返回unlocked=false，未读取任何凭据项目。SSH与GUI用户上下文的新CLI均要求Authentication required；已保留失败JSON/截图。旧0.1.0官方网页成功证据仍有效，但不能宣称最新包官方复验通过。需要本机正常解锁login钥匙串后继续，不请求密码、不能自动绕过macOS。最终可审阅交付见FINAL-REPORT.md；目标保持active。
+
 - 已独立核对Mac官方CLI 1.0.114在真正DSH插件面板的stream、拒绝/允许实际apply_patch、待批取消、失效审批拒绝、错误ACP ID拒绝、刷新无重复执行与同会话续问，核心流程首先在0.1.0通过。不是独立模拟页，也不是仅SDK回调代替网页审批。
 - 当前源码0.1.1已修复模型显示和早期通知问题，13项协议测试、NAS安装包网页11项mock检查通过；Mac最终0.1.1新会话/模型详情/刷新复验仍待原会话证据。完整目标暂未标完成。
 - 实际ACP配置model为gpt-5.6-luna，初始session/new为claude-sonnet-5.5；0.1.0旧截图显示初值的问题有记录，不能当实际运行模型。
@@ -159,6 +161,16 @@ Mac后续实际文件还确认：新CLI进程对原SDK会话session/load成功�
 发现原supervisor_remote history接口未开放分页，完整历史含bundle数据时常超时；复用已安装native createRemoteBridge.history的maxMessages=8可只读恢复最近阶段，无修改主管插件/生产服务。最终核查要求用原会话steer（固定幂等requestId copilot-acp-final-model-check-011，本任务.runtime状态独立）聚焦0.1.1和非密钥provider核对，不重跑已通过工具写入。
 
 NAS测试隧道曾被现有SSH multiplex接管；已仅cancel该任务localforward，未停止共享master。随后独立ControlMaster=no/ControlPath=none的托管隧道由重启结束，job列表为空；未假报旧job仍有效。Mac实际独立DSH原job bash-67de6922d9644460、PID38493、http://127.0.0.1:3198/，后续升级以新runtime证据为准；生产DSH不变。
+
+### Checkpoint 9：NAS独占最终Mac复验与钥匙串状态核实
+
+原验证会话连续不前进，已先取消并核对状态；因仍有历史next-turn队列，为避免竞争，NAS只接管新的.runtime/nas-final子目录、独立copilot-acp-final profile与3199端口，旧验证器无此子目录写权。安装0.1.1后dump-config核对正确的CLI路径/args/cwd/state及manifest实际版本0.1.1、包hash一致。未改安装包内代码。环境初次PATH裁剪导致127已纠正，实际dsh/node位于/Users/xbugs/.local/bin。
+
+真正浏览器首次被原生Preview Notice挡住，已用Continue按钮正常处理，未强制DOM点击/移除overlay。之后新建官方会话返回Authentication required，没有发送模型prompt；保留mac-final-0.1.1.json与mac-final-failure.png。网络期间SSH运行job和隧道超时退出，已collect，不假报运行成功。
+
+为排除SSH用户执行上下文，已仅给本任务建立临时GUI用户launchd项gui/501/site.xbugs.dsh-copilot-acp-final；plist位于本任务private目录，不在LaunchAgents自动启动目录，KeepAlive=false，无生产service重启。GUI上下文同样返回Authentication required。最终只读Security.framework SecKeychainCopyDefault/GetStatus得到unlocked=false；未调用任何credential item查询、未传密码、未试图解锁或变更钥匙串。原因边界为已核实钥匙串当前锁定、新会话无法认证；不能仅凭关联证明所有认证失败均由它导致，也不撤销此前真实官方成功证据。
+
+最终runtime/来源证据见mac-final-runtime.json、mac-keychain-status.json；GUI项最新PID71825，停止命令launchctl bootout gui/501/site.xbugs.dsh-copilot-acp-final。任务最后停留为Mac本机正常解锁后复验最新包；无需提供任何密码给agent。已通过0.1.0核心流程、0.1.1协议/mock回归分别保留，不把最新失败写成通过。
 
 ## 来源
 

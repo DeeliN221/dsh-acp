@@ -1,5 +1,5 @@
 {
-  "observedAt": "2026-11-20T03:16:53.969745+00:00",
+  "observedAt": "2026-11-20T03:22:42.950250+00:00",
   "source": "/Users/xbugs/projects/dsh-copilot-acp-validation/.runtime/official-state/display.jsonl",
   "sessions": [
     {
@@ -156,7 +156,14 @@
           "bytes": 15,
           "sha256": "262de51b846e839aff7e6596f1ea2d87616715f67a8a5a05a0741aa7ddbbd098",
           "matchesExpected": false,
+          "matchesWithFinalNewline": true,
           "mtimeNs": 1795143572366767000
+        },
+        "cancelled.txt": {
+          "exists": false
+        },
+        "cancel-now.txt": {
+          "exists": false
         }
       }
     }
