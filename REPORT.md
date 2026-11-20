@@ -134,6 +134,8 @@ NAS同步获取官方文档核实可通过已声明的/usage、/session info直�
 
 NAS最终官方隔离实例现运行job bash-d8326b0d15f74114（0.1.1、http://127.0.0.1:3188/）；旧job已仅为本任务升级停止，停止当前实例用job_kill同ID。
 
+Mac后续实际文件还确认：新CLI进程对原SDK会话session/load成功，再执行已advertised的/usage、/session info，无新增模型turn。/usage文本报告0.16 AI Credits；这证明CLI提供真实用量数据，不能单凭它推断付费套餐或排除保存的BYOK配置。插件自身重启后仍只读归档，未新增Web resume；原始CLI支持load与本插件实现范围须分开报告。官方provider帮助说明默认providers.json可能配置BYOK，已仅追加路径存在性与只读/model列表核查，不读取配置内容/凭据、不切模型、不改计费。
+
 新增/变更文件：src/manager.mjs、package.json/package-lock.json、test/mock-agent.mjs、test/manager.test.mjs、scripts/browser-e2e.mjs、scripts/read-mac-artifacts.mjs、scripts/transfer-mac-bundle.mjs，以及本节对应evidence。两个SSH辅助脚本仅用于本任务已授权专用目录的取证/单一收件路径传输，不是通用远端执行服务。
 
 ## 来源

@@ -62,10 +62,301 @@
     "stop": null
   },
   "subscription": "not verified",
-  "updatedAt": "2026-11-20T02:08:48.575Z",
+  "updatedAt": "2026-11-20T02:18:46.225Z",
   "firstAttempt": {
     "status": "capture_invalid",
     "evidence": "evidence/mac-real-acceptance-attempt1.json"
+  },
+  "readOnlyCheck": {
+    "timestamp": "2026-11-20T02:18:42.753Z",
+    "sessionId": "057ff056-c212-4e28-a6b8-ef0927b17f89",
+    "status": "completed",
+    "newSessionCreated": false,
+    "modelPromptRepeated": false,
+    "environment": {
+      "forwardedKeys": [
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "NO_PROXY"
+      ],
+      "providerEnvForwarded": false,
+      "providersConfigEnvForwarded": false,
+      "tokenEnvForwarded": false
+    },
+    "providerHelp": {
+      "providers": {
+        "exitCode": 0,
+        "excerpts": [
+          "  These models need a Copilot subscription. Your organization or enterprise"
+        ]
+      },
+      "providers-local": {
+        "exitCode": 0,
+        "excerpts": [
+          "  but you can use one that is already running. Add it to providers.json as a",
+          "  GitHub doesn't charge for models you bring. You pay your provider, if it",
+          "  (providers.json in your Copilot home directory). To use a different file,",
+          "  set COPILOT_PROVIDERS_CONFIG."
+        ]
+      },
+      "environment": {
+        "exitCode": 0,
+        "excerpts": [
+          "  `COPILOT_PROVIDERS_CONFIG`: path of the custom model providers file; defaults to `$COPILOT_HOME/providers.json`.",
+          "  `COPILOT_PROVIDER_BASE_URL`: API endpoint URL for a custom model provider (BYOK), for providers you can't add in /model and for scripts. When set, the CLI uses this provider instead of GitHub Copilot's model routing and ignores a saved `providers.json`, unless COPILOT_PROVIDERS_CONFIG names a providers file, which then wins. GitHub authentication is not required. For type \"azure\", use a host URL or a full project URL, including its `/api/projects/<project>` path."
+        ]
+      }
+    },
+    "load": {
+      "status": "loaded_existing_session",
+      "currentModelId": "gpt-5.6-luna"
+    },
+    "advertisedCommands": [
+      {
+        "name": "add-dir",
+        "description": "Allow file access to a directory and load its .github skills and agents as trusted configuration",
+        "inputHint": "directory"
+      },
+      {
+        "name": "allow-all",
+        "description": "Enable all permissions",
+        "inputHint": "[on|off|show]"
+      },
+      {
+        "name": "permissions",
+        "description": "Switch between permission modes",
+        "inputHint": "[default|assisted|allow-all|show]"
+      },
+      {
+        "name": "autopilot",
+        "description": "Toggle autopilot mode, or set an autopilot objective with an optional AI-credit limit (--max-ai-credits)",
+        "inputHint": "[on|off|<objective>] [--max-ai-credits <N>]"
+      },
+      {
+        "name": "compact",
+        "description": "Summarize conversation history to reduce context window usage. Optionally provide focus instructions.",
+        "inputHint": "focus instructions"
+      },
+      {
+        "name": "blame",
+        "description": "Trace code history with git blame and linked Copilot sessions",
+        "inputHint": "text | pull request | commit"
+      },
+      {
+        "name": "chronicle",
+        "description": "Session history tools and insights",
+        "inputHint": "[standup|search|tips|cost-tips|improve|reindex]"
+      },
+      {
+        "name": "context",
+        "description": "Show context window token usage for the current model, split into System Prompt, Custom Instructions, System Tools, MCP Tools, Messages, Free Space and Buffer (room reserved for the reply and compaction). Experimental mode adds usage per skill, subagent, MCP server, tool and plugin, and the largest messages."
+      },
+      {
+        "name": "cwd",
+        "description": "Change working directory or show current directory",
+        "inputHint": "directory"
+      },
+      {
+        "name": "env",
+        "description": "Show loaded environment details (instructions, MCP servers, skills, agents, hooks, plugins, LSPs, extensions)"
+      },
+      {
+        "name": "every",
+        "description": "Schedule a recurring prompt or skill for this session",
+        "inputHint": "<interval> <prompt>"
+      },
+      {
+        "name": "after",
+        "description": "Schedule a one-shot prompt or skill for this session",
+        "inputHint": "<delay> <prompt>"
+      },
+      {
+        "name": "fleet",
+        "description": "Enable fleet mode for parallel subagent execution",
+        "inputHint": "prompt"
+      },
+      {
+        "name": "index",
+        "description": "Inspect and manage this worktree's shared search index",
+        "inputHint": "[status|preview|collect --run|advance <commit>|refresh|policy <version> <file>|release]"
+      },
+      {
+        "name": "init",
+        "description": "Initialize instructions; add guidance after /init",
+        "inputHint": "[suppress|<instructions>]"
+      },
+      {
+        "name": "list-dirs",
+        "description": "Display allowed directories and exact session path grants"
+      },
+      {
+        "name": "mcp",
+        "description": "Manage MCP server configuration",
+        "inputHint": "[list|show|enable|disable|reload]"
+      },
+      {
+        "name": "memory",
+        "description": "Show memory status, or enable/disable memory across sessions",
+        "inputHint": "[on|off|show]"
+      },
+      {
+        "name": "model",
+        "description": "Select the AI model for this session (use 'auto' to let Copilot pick automatically). Use /config model to set the user default, '--repo'/'--local' to set the repo default, or 'plan'/'--plan' to set the plan-mode model.",
+        "inputHint": "model"
+      },
+      {
+        "name": "plan",
+        "description": "Create an implementation plan before coding",
+        "inputHint": "prompt"
+      },
+      {
+        "name": "plugin",
+        "description": "Manage plugins and plugin marketplaces",
+        "inputHint": "[list]"
+      },
+      {
+        "name": "rename",
+        "description": "Rename the current session",
+        "inputHint": "name"
+      },
+      {
+        "name": "research",
+        "description": "Run deep research investigation using GitHub search and web sources",
+        "inputHint": "topic"
+      },
+      {
+        "name": "remote",
+        "description": "Show remote status or toggle remote control from GitHub web and mobile",
+        "inputHint": "[on|off|show]"
+      },
+      {
+        "name": "reset-allowed-tools",
+        "description": "Reset session tool and exact-path approvals, turn off allow-all, and clear saved approvals for this location"
+      },
+      {
+        "name": "review",
+        "description": "Run code review agent to analyze changes",
+        "inputHint": "additional instructions"
+      },
+      {
+        "name": "rubber-duck",
+        "description": "Get an independent critique of your current work from the rubber duck agent",
+        "inputHint": "additional instructions"
+      },
+      {
+        "name": "sandbox",
+        "description": "Manage sandbox settings, including file path permissions, network permissions, and more",
+        "inputHint": "[config|status|policy|enable|disable|ca]"
+      },
+      {
+        "name": "security-review",
+        "description": "Scan uncommitted changes (staged and unstaged) for security vulnerabilities, or the branch diff when the working tree is clean.",
+        "inputHint": "additional instructions"
+      },
+      {
+        "name": "session",
+        "description": "View and manage sessions",
+        "inputHint": "[info|checkpoints|files|plan|rename]"
+      },
+      {
+        "name": "share",
+        "description": "Share the session via GitHub and get a shareable link",
+        "inputHint": "[link|off]"
+      },
+      {
+        "name": "skills",
+        "description": "Manage skills for enhanced capabilities",
+        "inputHint": "[list|info|reload|add|remove]"
+      },
+      {
+        "name": "subconscious",
+        "description": "Manage Copilot Subconscious memory consolidation",
+        "inputHint": "[run]"
+      },
+      {
+        "name": "usage",
+        "description": "Display session usage metrics and statistics"
+      },
+      {
+        "name": "codex-capability-router",
+        "description": "Route on-demand local skills and hidden Codex capabilities without exposing leaf skills at startup. Use for local skill discovery, repository exploration, diagrams, web extraction, Office files, browser automation, remote work, coding-agent delegation, idea review, code-server, ZenTao, paper audits, or hidden artifact and desktop-control skills.",
+        "inputHint": "instructions for the skill"
+      },
+      {
+        "name": "hindsight-coding-agent",
+        "description": "How this machine's Hindsight coding-agent memory works — the plugin behind the 🧠 banner. Use when the user says \"store/remember this in hindsight\", asks what the memory/pages are, wants to configure per-repo memory (disable, rename banks, git depth), or something memory-related looks broken.",
+        "inputHint": "instructions for the skill"
+      },
+      {
+        "name": "impeccable",
+        "description": "Use when the user wants to design, redesign, shape, critique, audit, polish, simplify, harden, animate, or otherwise improve a frontend interface: websites, landing pages, dashboards, product UI, components, forms, settings, onboarding, empty states, and native iOS or Android screens. Handles UX review, hierarchy, layout, typography, color, motion, UX copy, accessibility, responsive behavior, edge cases, and capturing or documenting design systems (DESIGN.md, tokens). Also for making bland UI bolder, loud UI quieter, or ambitious visual effects. Not for backend-only or non-UI tasks.",
+        "inputHint": "instructions for the skill"
+      },
+      {
+        "name": "lark-router",
+        "description": "Lightweight router for Feishu/Lark CLI skills. Use when the user mentions 飞书, Lark, Feishu, lark-cli, 云文档, Wiki, 多维表格, 电子表格, 日历, 即时消息, 审批, 任务, 邮箱, 通讯录, 妙记, 会议, 画板, OKR, or asks to read or edit Feishu documents and workspace data.",
+        "inputHint": "instructions for the skill"
+      },
+      {
+        "name": "obsidian-router",
+        "description": "Lightweight router for Obsidian workflow skills. Use when the user mentions Obsidian, vault, 笔记库, .md wikilinks/embeds/callouts, .base 数据库, .canvas 画布, .smm.md/Simple Mind Map, or Obsidian plugin development.",
+        "inputHint": "instructions for the skill"
+      },
+      {
+        "name": "oz-router",
+        "description": "Lightweight router for OpenSpec/OZ proposal workflow skills. Use when the user mentions oz, OpenSpec, 提案, 变更提案, proposal, or asks to plan, create, execute, or archive an OZ change proposal.",
+        "inputHint": "instructions for the skill"
+      },
+      {
+        "name": "plantuml-drawing",
+        "description": "Create or repair PlantUML diagrams embedded in Markdown, especially Obsidian documents, with readable vertical layouts, Chinese font control, and render-before-delivery syntax validation.",
+        "inputHint": "instructions for the skill"
+      },
+      {
+        "name": "unslop",
+        "description": "Turns vibecoded, AI-looking UI into a designed interface with its own character. Finds a direction from the product itself, then fixes spacing, color, icons, copy, type, layout, details, visuals and motion in that order, and can generate a real hero visual with an image tool when one is available. Use when the user asks to unslop, polish, clean up or redesign a screen so it stops looking AI-generated, or when a UI shows the usual tells like purple gradients, glows, gradient text, emoji labels, \"New ✨\" badges, glossy blobs, uppercase tracked labels, pulsing elements or uneven spacing. Works on React, Tailwind, HTML and CSS, for dashboards, apps and landing pages.",
+        "inputHint": "instructions for the skill"
+      },
+      {
+        "name": "wecom-router",
+        "description": "Lightweight router for WeCom/企业微信 CLI skills. Use when the user mentions 企业微信, WeCom, wecom-cli, 企业微信文档, 企业微信表格, 智能表格, 智能文档, 企微消息, 企微日程, 企微会议, 通讯录, or 企业微信待办.",
+        "inputHint": "instructions for the skill"
+      },
+      {
+        "name": "officecli",
+        "description": "Create, analyze, proofread, and modify Office documents (.docx, .xlsx, .pptx) using the officecli CLI tool. Use when the user wants to create, inspect, check formatting, find issues, add charts, or modify Office documents.",
+        "inputHint": "instructions for the skill"
+      }
+    ],
+    "queries": [
+      {
+        "command": "/usage",
+        "status": "completed",
+        "advertised": true,
+        "text": "Session Usage\n\nChanges: +0 -0\nRequests: 0.16 AI Credits (14m 38s)\nTokens: input 16.2k, output 21, cached 10.6k, reasoning 13",
+        "eventTypes": {
+          "available_commands_update": 1,
+          "agent_message_chunk": 1
+        },
+        "stopReason": "end_turn"
+      },
+      {
+        "command": "/session info",
+        "status": "completed",
+        "advertised": true,
+        "text": "Session Info\n\nID: 057ff056-c212-4e28-a6b8-ef0927b17f89\nWorking directory: /Users/xbugs/projects/dsh-copilot-acp-validation/.runtime/sdk-workspace/\nName: Reply exactly ACP_OK. Do not use tools.\nCheckpoints: 0",
+        "eventTypes": {
+          "agent_message_chunk": 1
+        },
+        "stopReason": "end_turn"
+      }
+    ],
+    "permissionRequests": 0,
+    "modelTurnStarts": 0,
+    "subscription": "not verified",
+    "providerConclusion": "Provider and token environment variables are excluded. Official help documents default $COPILOT_HOME/providers.json, so environment exclusion alone cannot exclude saved BYOK providers. No credential/config file contents read.",
+    "cliProcessCleaned": true
   },
   "nasObservation": {
     "transport": "configured SSH alias; read-only task evidence",
