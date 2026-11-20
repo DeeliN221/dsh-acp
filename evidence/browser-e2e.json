@@ -1,5 +1,5 @@
 {
-  "at": "2026-11-20T01:36:32.984Z",
+  "at": "2026-11-20T02:19:08.170Z",
   "url": "http://127.0.0.1:3188/",
   "backend": "SYNTHETIC stdio ACP fixture; NOT official model acceptance",
   "checks": [
@@ -12,12 +12,13 @@
     "pending permission refresh keeps original request and neither approves nor resends",
     "pending web permission cancelled -> stale approval rejected",
     "two page-created sessions with identical toolCallId reject cross-session approval in both directions",
-    "browser transport disconnect/reconnect retains Host session and clears recovered error"
+    "browser transport disconnect/reconnect retains Host session and clears recovered error",
+    "installed model snapshot and visible details follow config_option_update"
   ],
   "errors": [],
-  "pluginSessionId": "869f113a-c213-478a-b40c-6bb1d16fb3be",
-  "acpSessionId": "276f9b5c-7449-4e3e-9a9a-e9bfa74aa3ec",
-  "cwd": "/data/workspace/projects/dsh-copilot-acp/.runtime/mock-workspaces/869f113a-c213-478a-b40c-6bb1d16fb3be",
+  "pluginSessionId": "f290fa78-d78e-4fe7-b19b-821b2f4d5297",
+  "acpSessionId": "35a55626-ffa1-4982-bf4d-fedc8806bb20",
+  "cwd": "/data/workspace/projects/dsh-copilot-acp/.runtime/mock-workspaces/f290fa78-d78e-4fe7-b19b-821b2f4d5297",
   "refreshNoReexecution": {
     "sessionUnchanged": true,
     "promptsBefore": 4,
@@ -30,8 +31,8 @@
     "fileUnchanged": true
   },
   "crossSessionIsolation": {
-    "firstId": "869f113a-c213-478a-b40c-6bb1d16fb3be",
-    "secondId": "b1e4334c-cc4f-45e4-b2a7-cee45533bd8a",
+    "firstId": "f290fa78-d78e-4fe7-b19b-821b2f4d5297",
+    "secondId": "4867ca4c-5f0b-4999-bb9b-5a961b4a4b0a",
     "sharedToolCallId": "shared-fixture-tool-call-id",
     "misroutedApprovalsRejected": 2,
     "pendingRequestsUnchanged": true
@@ -66,7 +67,8 @@
     "permission_requested",
     "permission_resolved",
     "session_update:tool_call_update",
-    "cancel_requested"
+    "cancel_requested",
+    "session_update:config_option_update"
   ],
   "passed": true
 }

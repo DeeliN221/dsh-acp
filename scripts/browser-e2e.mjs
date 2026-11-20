@@ -63,6 +63,7 @@ try{
  await page.getByRole('button',{name:'拒绝本次',exact:true}).click();await page.getByRole('button',{name:'拒绝本次',exact:true}).waitFor({state:'hidden'});await idle();await rpc('cancel',{id:firstId});evidence.pluginSessionId=firstId;
  await page.getByRole('combobox',{name:'选择 Copilot 会话'}).selectOption(firstId);await page.getByText('会话详情',{exact:true}).waitFor();await idle();
  await context.setOffline(true);await page.waitForTimeout(750);await context.setOffline(false);await page.waitForTimeout(900);assert.equal((await snapshot()).acpSessionId,evidence.acpSessionId);await page.getByText('Failed to fetch',{exact:true}).waitFor({state:'hidden'});evidence.checks.push('browser transport disconnect/reconnect retains Host session and clears recovered error');
+ await send('model-update');await idle();await page.getByText('会话详情',{exact:true}).click();await page.getByText('模型: mock-current-model',{exact:true}).waitFor();evidence.checks.push('installed model snapshot and visible details follow config_option_update');
  await page.screenshot({path:'evidence/dsh-refresh.png',fullPage:true});
  await page.setViewportSize({width:390,height:844});await page.waitForTimeout(250);
  evidence.mobileButtons=await page.locator('button').evaluateAll(nodes=>nodes.slice(0,4).map(n=>({label:n.getAttribute('aria-label'),title:n.getAttribute('title')})));

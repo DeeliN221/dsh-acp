@@ -1,0 +1,74 @@
+{
+  "timestamp": "2026-11-20T02:04:06.947Z",
+  "cli": {
+    "realPath": "/Users/xbugs/projects/dsh-copilot-acp-validation/node_modules/@github/copilot/npm-loader.js",
+    "nativePath": "/Users/xbugs/projects/dsh-copilot-acp-validation/node_modules/@github/copilot-darwin-arm64/copilot",
+    "version": "1.0.114"
+  },
+  "sdkPrompt": {
+    "status": "passed",
+    "workspace": "/Users/xbugs/projects/dsh-copilot-acp-validation/.runtime/sdk-workspace/",
+    "prompt": "Reply exactly ACP_OK. Do not use tools.",
+    "sessionId": "057ff056-c212-4e28-a6b8-ef0927b17f89",
+    "selectedModel": "gpt-5.6-luna",
+    "modelEvidence": "session/update config_option_update model currentValue; no model override; backend routing not independently exposed",
+    "eventTypes": {
+      "available_commands_update": 2,
+      "session_info_update": 1,
+      "config_option_update": 1,
+      "usage_update": 1,
+      "agent_message_chunk": 2
+    },
+    "text": "ACP_OK",
+    "stopReason": "end_turn",
+    "permissionRequests": 0,
+    "usage": {
+      "used": 16951,
+      "size": 200000
+    },
+    "cliProcessCleaned": true
+  },
+  "bundle": {
+    "status": "missing_complete_transfer",
+    "expectedSha256": "ad1daf7871af51f6836facc8f3ac1c2a1323d99ca853773bcd09a52aed12fc87",
+    "reason": "User message base64 contains a literal truncation marker; no tgz exists in validation directory."
+  },
+  "web": {
+    "status": "pending_bundle",
+    "tests": {
+      "streaming": "not_run",
+      "deny": "not_run",
+      "allow": "not_run",
+      "cancel": "not_run",
+      "refresh": "not_run",
+      "wrongSession": "not_run"
+    },
+    "screenshots": []
+  },
+  "runtime": {
+    "status": "profile_prepared_not_started",
+    "dshHome": "/Users/xbugs/projects/dsh-copilot-acp-validation/.runtime/dsh-home",
+    "profile": "copilot-acp-poc-mac",
+    "initialDumpExitCode": 0,
+    "baseBundlesPreserved": true,
+    "copilotBundleInstalled": false,
+    "copilotPatchPrepared": true,
+    "sessionTelemetryDisabledInPatch": true,
+    "preferredAddress": "127.0.0.1:3198",
+    "portAvailableWhenChecked": true,
+    "playwrightCliAvailable": true,
+    "url": null,
+    "jobId": null,
+    "stop": null
+  },
+  "subscription": "not verified",
+  "updatedAt": "2026-11-20T02:08:48.575Z",
+  "firstAttempt": {
+    "status": "capture_invalid",
+    "evidence": "evidence/mac-real-acceptance-attempt1.json"
+  },
+  "nasObservation": {
+    "transport": "configured SSH alias; read-only task evidence",
+    "path": "/Users/xbugs/projects/dsh-copilot-acp-validation/evidence/mac-real-acceptance.json"
+  }
+}

@@ -5,6 +5,13 @@ import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { client, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
 
+function applyConfig(s,options) {
+  if(!Array.isArray(options))return;
+  s.configOptions=options;
+  const model=options.find(o=>o.type==='select'&&(o.category==='model'||(!o.category&&o.id==='model')));
+  if(typeof model?.currentValue==='string')s.models={...s.models,currentModelId:model.currentValue};
+}
+function applyUpdate(s,update) { if(update.sessionUpdate==='config_option_update')applyConfig(s,update.configOptions); }
 const safeError = e => String(e?.message ?? e).replace(/(?:Bearer\s+|gh[pousr]_|github_pat_)[^\s"']+/gi, '[redacted]').slice(0, 600);
 export function subscriptionEnvironment(env = process.env) {
   // No provider/token injection from DSH or its model routes. CLI reads its own official login.
@@ -26,7 +33,7 @@ export class CopilotManager {
       const lines = (await readFile(join(this.stateDir, 'display.jsonl'), 'utf8')).trim().split('\n');
       for (const line of lines) { if (!line) continue; let e; try { e = JSON.parse(line); } catch { continue; }
         if (e.type === 'session_created') this.sessions.set(e.id, { ...e.data, id: e.id, state: 'archived', events: [], seq: 0, turn: null });
-        const s = this.sessions.get(e.id); if (s) { s.events.push(e); s.seq = Math.max(s.seq, e.seq); if (e.type === 'session_ready') { s.acpSessionId = e.data.sessionId; s.models = e.data.models; } }
+        const s = this.sessions.get(e.id); if (s) { s.events.push(e); s.seq = Math.max(s.seq, e.seq); if (e.type === 'session_ready') { s.acpSessionId = e.data.sessionId; s.models = e.data.models; applyConfig(s,e.data.configOptions); } if(e.type==='session_update')applyUpdate(s,e.data); }
       }
     } catch (e) { if (e.code !== 'ENOENT') throw e; }
   }
@@ -39,7 +46,7 @@ export class CopilotManager {
   }
   get(id) { const s = this.sessions.get(id); if (!s) throw new Error('Unknown plugin session'); return s; }
   snapshot(id) {
-    const project = s => ({ id:s.id, acpSessionId:s.acpSessionId, state:s.state, cwd:s.cwd, models:s.models, initialize:s.initialize, persistenceError:s.persistenceError, seq:s.seq, events:s.events, pending:[...this.pending.values()].filter(p=>p.sessionId===s.id).map(({resolve,timer,...p})=>p) });
+    const project = s => ({ id:s.id, acpSessionId:s.acpSessionId, state:s.state, cwd:s.cwd, models:s.models, configOptions:s.configOptions, initialize:s.initialize, persistenceError:s.persistenceError, seq:s.seq, events:s.events, pending:[...this.pending.values()].filter(p=>p.sessionId===s.id).map(({resolve,timer,...p})=>p) });
     return id ? project(this.get(id)) : [...this.sessions.values()].map(s=>({id:s.id,acpSessionId:s.acpSessionId,state:s.state,cwd:s.cwd,seq:s.seq}));
   }
   async create() {
@@ -52,22 +59,28 @@ export class CopilotManager {
       await mkdir(cwd,{mode:0o700});
       if ((await realpath(cwd)) !== cwd) throw new Error('Workspace symlinks are forbidden');
       if (this.disposed) throw new Error('Manager stopped during session startup');
-      s = {id,cwd,state:'starting',events:[],seq:0,turn:null}; this.sessions.set(id,s);
+      s = {id,cwd,state:'starting',events:[],seq:0,turn:null,startupUpdates:[]}; this.sessions.set(id,s);
       this.emit(s,'session_created',{cwd});
       const child = s.process = spawn(this.executable,this.args,{cwd,env:this.env,stdio:['pipe','pipe','pipe']});
       child.stderr.on('data', () => {}); // CLI logs may contain sensitive data; do not persist them.
       child.once('error', e => this.fail(s,e)); child.once('exit',(code,signal)=>this.fail(s,new Error('Copilot process exited: '+code+' '+signal)));
       const app = client().onRequest('session/request_permission', ({params}) => this.permission(s,params))
-        .onNotification('session/update', ({params}) => { if (!s.dead && params.sessionId === s.acpSessionId) this.emit(s,'session_update',params.update); });
+        .onNotification('session/update', ({params}) => {
+          if(s.dead)return;
+          if(!s.acpSessionId){if(s.startupUpdates.length>=256){this.fail(s,new Error('Too many startup session updates'));return;}s.startupUpdates.push(params);return;}
+          if(params.sessionId===s.acpSessionId){applyUpdate(s,params.update);this.emit(s,'session_update',params.update);}
+        });
       s.connection = app.connect(ndJsonStream(Writable.toWeb(child.stdin),Readable.toWeb(child.stdout)));
       s.connection.closed.then(()=>{ if (!s.dead) this.fail(s,new Error('ACP connection closed')); });
       const signal = () => AbortSignal.timeout(this.rpcTimeoutMs);
-      s.initialize = await s.connection.agent.request('initialize',{protocolVersion:PROTOCOL_VERSION,clientCapabilities:{},clientInfo:{name:'dsh-copilot-acp',version:'0.1.0'}},{signal:signal()});
+      s.initialize = await s.connection.agent.request('initialize',{protocolVersion:PROTOCOL_VERSION,clientCapabilities:{},clientInfo:{name:'dsh-copilot-acp',version:'0.1.1'}},{signal:signal()});
       if(s.dead || this.disposed) throw new Error('Session closed during initialize');
       this.emit(s,'initialized',s.initialize);
       const result = await s.connection.agent.request('session/new',{cwd,mcpServers:[]},{signal:signal()});
       if(s.dead || this.disposed) throw new Error('Session closed during session/new');
-      s.acpSessionId = result.sessionId; s.models = result.models; s.state = 'idle'; this.emit(s,'session_ready',result);
+      s.acpSessionId = result.sessionId; s.models = result.models; applyConfig(s,result.configOptions); s.state = 'idle'; this.emit(s,'session_ready',result);
+      for(const params of s.startupUpdates)if(params.sessionId===s.acpSessionId){applyUpdate(s,params.update);this.emit(s,'session_update',params.update);}
+      s.startupUpdates=[];
       return this.snapshot(id);
     } catch(e) { if(s) this.fail(s,e); throw new Error(safeError(e)); } finally { this.starting--; }
   }

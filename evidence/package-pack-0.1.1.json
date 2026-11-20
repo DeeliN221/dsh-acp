@@ -1,0 +1,71 @@
+[
+  {
+    "id": "dsh-copilot-acp@0.1.1",
+    "name": "dsh-copilot-acp",
+    "version": "0.1.1",
+    "size": 12001,
+    "unpackedSize": 37287,
+    "shasum": "20b815e7fa38794f3f033d003751fbbc1b660fed",
+    "integrity": "sha512-YMPWU5bIgl9opRSBkZCEtu6hK4NCwDs5YGW7p762ruT8Wc2CUwR0Wn2RSx5c21AXcOhyrPvcSFVPLS5LQumMzg==",
+    "filename": "dsh-copilot-acp-0.1.1.tgz",
+    "files": [
+      {
+        "path": "LICENSE",
+        "size": 1069,
+        "mode": 384
+      },
+      {
+        "path": "README.md",
+        "size": 4106,
+        "mode": 384
+      },
+      {
+        "path": "cordis.patch.yml",
+        "size": 342,
+        "mode": 384
+      },
+      {
+        "path": "dist/client.js",
+        "size": 9137,
+        "mode": 384
+      },
+      {
+        "path": "examples/isolated.patch.yml",
+        "size": 144,
+        "mode": 384
+      },
+      {
+        "path": "package.json",
+        "size": 1041,
+        "mode": 384
+      },
+      {
+        "path": "scripts/build.mjs",
+        "size": 391,
+        "mode": 384
+      },
+      {
+        "path": "src/client.css",
+        "size": 2204,
+        "mode": 384
+      },
+      {
+        "path": "src/client.js",
+        "size": 6937,
+        "mode": 384
+      },
+      {
+        "path": "src/host.mjs",
+        "size": 1234,
+        "mode": 384
+      },
+      {
+        "path": "src/manager.mjs",
+        "size": 10682,
+        "mode": 384
+      }
+    ],
+    "entryCount": 11,
+    "bundled": []
+  }
+]

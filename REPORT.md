@@ -1,6 +1,6 @@
 # Copilot ACP 原型执行报告
 
-日期：2026-11-20（Asia/Shanghai）。状态：原型与NAS协议/网页mock闭环已实现；返工发现Mac隔离官方CLI initialize/session/new真实成功，当前继续Mac官方prompt与独立DSH网页验收。NAS仍返回Authentication required，不能以此推断Mac也需用户登录。
+日期：2026-11-20（Asia/Shanghai）。状态：原型与NAS协议/网页mock闭环已实现；返工发现Mac隔离官方CLI initialize/session/new真实成功，Mac真实SDK prompt已返回ACP_OK及2个stream chunk，当前继续独立DSH官方网页验收。NAS仍返回Authentication required，不能以此推断Mac也需用户登录。
 
 ## 目标与边界
 
@@ -121,6 +121,20 @@ Mac首次接收的单行base64被文本read工具截断，验证器明确拒绝�
 
 NAS同步获取官方文档核实可通过已声明的/usage、/session info直接查询而不调用模型，并向原会话追加只读核查；不运行/env、不改计费、不读取token。详见evidence/official-verification-notes.md。当前仍需远端真实安装、网页回复与审批等产物才能完成目标。
 
+
+### Checkpoint 7：可靠文件验收、官方真实回复与0.1.1修复
+
+完整history多次超时后，已先核查现有SSH别名mac（不读取私钥/凭据），使用只读SSH脚本仅访问 /Users/xbugs/projects/dsh-copilot-acp-validation 内明确允许的evidence/*.json和REPORT-MAC.md，成功读取真实产物；未修改共享主管扩展。所见实际Mac证据已复制到evidence/mac-real-acceptance.json：SDK prompt为Reply exactly ACP_OK. Do not use tools.，实际文本ACP_OK、agent_message_chunk=2、end_turn、无工具权限请求。ACP config_option_update报告当前模型gpt-5.6-luna，未指定覆盖；usage是上下文统计，不据此推断费用/套餐。该文件是当时实际产物快照（网页状态仍pending），不会把后来的本地传输成功篡写成远端网页验收通过。
+
+为避免队列消息/文本编码再次阻塞，NAS单独拥有远端专用nas-transfer收件箱写权，Mac验证器只读取。使用配置SSH可靠传输0.1.0，远端实际readback11731bytes及原SHA256一致；以remote-85880fcae5e912379e7fdf86f552b33355db414e通知原Mac会话继续网页，不改其它验证文件。所有远端写入仍在专用验证根内。
+
+真实模型元数据揭示原0.1.0状态投影未消费config_option_update，会在网页/归档里继续显示session/new的旧模型；另以真实stdio回归复现session/new响应前通知会丢失。NAS修复后打包0.1.1：模型按实际select category=model（或无category且id=model）的currentValue投影；收到正式sessionId前通知只短暂缓冲，结果返回后仅重放匹配ID，错误ID丢弃；journal归档也应用同样配置事件，仍是archived而不是恢复执行。全部13项协议测试通过（新增2项先失败后修复通过），只读审查无新增确证问题，独立审查未自行复跑测试。产品补丁没有改变授权/取消链。
+
+0.1.1包SHA256 fb49ae72e52d3956bd3908bf4c43ec1113b39a053613d4b510a3a9bf63408fd8、12001bytes；已实际安装到NAS隔离profile，dump-config退出0；真正DSH网页上的模拟agent全流程11项通过（新增网页模型详情随config_option_update改变检查），不是官方网页验收。新包亦通过只写nas-transfer的可靠二进制传输和远端hash核对，以remote-28583f293cf09bbff8db21dabb7d313770795297通知原Mac会话：若尚未启动直接用修正版；若有进行中审批先保留结果，随后只重启本任务隔离实例升级复验，不动生产DSH。安装包文件名有版本区分，不覆盖既有校验产物。
+
+NAS最终官方隔离实例现运行job bash-d8326b0d15f74114（0.1.1、http://127.0.0.1:3188/）；旧job已仅为本任务升级停止，停止当前实例用job_kill同ID。
+
+新增/变更文件：src/manager.mjs、package.json/package-lock.json、test/mock-agent.mjs、test/manager.test.mjs、scripts/browser-e2e.mjs、scripts/read-mac-artifacts.mjs、scripts/transfer-mac-bundle.mjs，以及本节对应evidence。两个SSH辅助脚本仅用于本任务已授权专用目录的取证/单一收件路径传输，不是通用远端执行服务。
 
 ## 来源
 

@@ -6,11 +6,12 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 const sessions=new Map();
 const app=agent().onRequest('initialize',()=>({protocolVersion:PROTOCOL_VERSION,agentCapabilities:{loadSession:false},agentInfo:{name:'SYNTHETIC ACP fixture',version:'1'}}))
-.onRequest('session/new',({params})=>{const sessionId=randomUUID();sessions.set(sessionId,{cwd:params.cwd});return {sessionId,models:{currentModelId:'mock-only',availableModels:[{modelId:'mock-only',name:'Synthetic fixture'}]}};})
+.onRequest('session/new',async({params,client})=>{const sessionId=randomUUID();sessions.set(sessionId,{cwd:params.cwd});if(process.argv.includes('--early-update')){await client.notify('session/update',{sessionId:'wrong-session',update:{sessionUpdate:'available_commands_update',availableCommands:[{name:'wrong',description:'must not be replayed'}]}});await client.notify('session/update',{sessionId,update:{sessionUpdate:'available_commands_update',availableCommands:[{name:'usage',description:'fixture usage'}]}});}return {sessionId,models:{currentModelId:'mock-only',availableModels:[{modelId:'mock-only',name:'Synthetic fixture'}]}};})
 .onNotification('session/cancel',({params})=>{sessions.get(params.sessionId)?.cancel?.();})
 .onRequest('session/prompt',async({params,client})=>{
  const s=sessions.get(params.sessionId),text=params.prompt[0].text;
  const update=update=>client.notify('session/update',{sessionId:params.sessionId,update});
+ if(text==='model-update'){await update({sessionUpdate:'config_option_update',configOptions:[{id:'model',name:'Model',category:'model',type:'select',currentValue:'mock-current-model',options:[{value:'mock-current-model',name:'Updated fixture model'}]}]});}
  if(text==='exit'){process.exit(9);}
  if(text==='wait'||text==='ignore-cancel'){return await new Promise(resolve=>{s.cancel=text==='wait'?()=>resolve({stopReason:'cancelled'}):()=>{};});}
  if(text==='permission'){

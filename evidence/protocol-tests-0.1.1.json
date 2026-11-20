@@ -1,0 +1,24 @@
+{
+  "packageVersion": "0.1.1",
+  "command": "npm test",
+  "backend": "synthetic fixture over actual stdio, not official model acceptance",
+  "passed": 13,
+  "failed": 0,
+  "regressions": [
+    {
+      "name": "model snapshot and archived display follow actual config option updates",
+      "beforeFix": "failed: mock-only vs mock-current-model",
+      "afterFix": "passed"
+    },
+    {
+      "name": "session notifications before session new response retain matching ID only",
+      "beforeFix": "failed: no notification retained",
+      "afterFix": "passed"
+    }
+  ],
+  "review": {
+    "agent": "6b292303-5ec4-406e-a15a-6ce90fc93afa",
+    "scope": "read-only model/update/startup/journal patch",
+    "result": "No new confirmed defect; reviewer did not rerun tests"
+  }
+}
