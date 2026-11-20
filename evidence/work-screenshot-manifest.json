@@ -1,0 +1,67 @@
+[
+  {
+    "path": "evidence/work-web-00-native-preview-notice.png",
+    "bytes": 100115,
+    "sha256": "04fcd6e63fd707b008a729e6106461847ff121ee8d7e0096fe88be5588d956ec"
+  },
+  {
+    "path": "evidence/work-web-01-panel-before-create.png",
+    "bytes": 102930,
+    "sha256": "55f459121b9bd1085c039d2c12d0ca4ad87cd2237315d041dab6afe6500132b8"
+  },
+  {
+    "path": "evidence/work-web-02-session-created.png",
+    "bytes": 57103,
+    "sha256": "c0db91519a56e7c6986dff52b5154dcc058eea55d4d06bccd8bd0dde57970552"
+  },
+  {
+    "path": "evidence/work-web-03-stream-work-web-acp-ok.png",
+    "bytes": 78899,
+    "sha256": "47deb6d416046468f9f455d3e72447dccec8446f710d7ffe8041bf5b7e58d873"
+  },
+  {
+    "path": "evidence/work-web-04-permission-deny-pending.png",
+    "bytes": 93157,
+    "sha256": "9fe8068d8d896a522617be76fb2f83631217e074cac0c2096bfeff62b55073b1"
+  },
+  {
+    "path": "evidence/work-web-05-permission-denied-result.png",
+    "bytes": 103036,
+    "sha256": "f0828ca98a7e424ed83c3b587900572da955e10334c13b66ec0268967b908132"
+  },
+  {
+    "path": "evidence/work-web-06-permission-allow-pending.png",
+    "bytes": 143110,
+    "sha256": "90673bc85c5bd0cae8b59bc9a20f3d0a4025366dc6f850295ee5f211b5777b31"
+  },
+  {
+    "path": "evidence/work-web-07-permission-allowed-result.png",
+    "bytes": 118624,
+    "sha256": "fbb5345d2aece70b1ef29a55b327427ae5af48ca1fc33a982911471fa35560e0"
+  },
+  {
+    "path": "evidence/work-web-08-cancel-pending.png",
+    "bytes": 141478,
+    "sha256": "d934291aa618376f70fb09d370949dd492b6a71abd55745b423ba5d05eba5ca6"
+  },
+  {
+    "path": "evidence/work-web-09-after-cancel.png",
+    "bytes": 109440,
+    "sha256": "c9a079214094ad871089c3ba4b59ef66365d2a0050128f9d41ae0bd130fce6de"
+  },
+  {
+    "path": "evidence/work-web-10-after-refresh.png",
+    "bytes": 119901,
+    "sha256": "8051580d2d29c46c9fa7f498c0f339e91a21f6a25a23b616806a7c250c4a9972"
+  },
+  {
+    "path": "evidence/work-web-11-refresh-continued.png",
+    "bytes": 111138,
+    "sha256": "44c8ad4dca13b2478dea528687b4a9a51949cf816e031e74a124079e013b22da"
+  },
+  {
+    "path": "evidence/work-web-12-final-continued-visible.png",
+    "bytes": 91341,
+    "sha256": "97d3081e36603ad9abf574cc508557ffd5043f9c81e7624d7a743cd5f1737a53"
+  }
+]

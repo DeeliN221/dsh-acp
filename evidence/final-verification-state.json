@@ -1,5 +1,5 @@
 {
-  "status": "work_wsl_official_verification_in_progress",
+  "status": "work_wsl_official_verification_complete",
   "preferredDevice": "work",
   "workSessionId": "session-eb4d632d-5173-50ed-849a-a7218b4e72a2",
   "workProbeRequestId": "remote-c5969531f5f6c4dc4a872ab6eee9499228de3f33",
@@ -9,7 +9,7 @@
   "consecutiveLockedObservations": 3,
   "latestProductVersion": "0.1.1",
   "officialCoreWebAcceptance": "passed on 0.1.0",
-  "latestOfficialRetest": "work WSL initialize/session/new/prompt succeeded; installed-bundle Web verification pending",
+  "latestOfficialRetest": "work WSL installed 0.1.1 SDK and native Web full acceptance passed; artifacts independently verified and test instance stopped",
   "workOfficialProbeEvidence": "work-official-probe.json",
   "workActualModel": "claude-sonnet-5.5",
   "workActualReply": "WORK_ACP_OK",
@@ -17,5 +17,7 @@
   "requiredUserAction": null,
   "environmentUpdateSource": "2026-11-20 user rework: reuse logged-in work WSL Copilot; live create/prompt and artifact transfer verified",
   "noCredentialItemsRead": true,
-  "goalComplete": false
+  "verificationComplete": true,
+  "verificationEvidence": "delivery-verification.json",
+  "goalComplete": true
 }

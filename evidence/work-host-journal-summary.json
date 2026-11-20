@@ -1,0 +1,260 @@
+{
+  "observedAt": "2026-11-20T04:42:47.957754+00:00",
+  "journals": [
+    {
+      "path": "/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-state/display.jsonl",
+      "fileBytes": 137081,
+      "readBytes": 137081,
+      "truncated": false,
+      "sha256": "08139640a85d6920ca188fd7af68445fe3b3e980e4f53514ec15923db0a978e5",
+      "sessions": [
+        {
+          "pluginSessionId": "116bd3bb-6238-4e81-8595-072d2618a6a4",
+          "seq": 6,
+          "types": {
+            "session_created": 1,
+            "initialized": 1,
+            "session_ready": 1,
+            "session_update": 2,
+            "update:available_commands_update": 2,
+            "disconnected": 1
+          },
+          "prompts": [],
+          "agentText": "",
+          "permissions": [],
+          "tools": [],
+          "cwd": "/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/116bd3bb-6238-4e81-8595-072d2618a6a4",
+          "agentInfo": {
+            "name": "Copilot",
+            "title": "Copilot",
+            "version": "1.0.114"
+          },
+          "acpSessionId": "7b39c6a3-3fc7-47a6-9bfd-039e7a8a7e30",
+          "initialModel": "claude-sonnet-5.5",
+          "fileEffects": {
+            "denied.txt": {
+              "exists": false
+            },
+            "allowed.txt": {
+              "exists": false
+            },
+            "pending.txt": {
+              "exists": false
+            },
+            "cancelled.txt": {
+              "exists": false
+            },
+            "cancel-now.txt": {
+              "exists": false
+            }
+          }
+        },
+        {
+          "pluginSessionId": "fdd5349b-43af-47fa-a3fc-b1400a4a774f",
+          "seq": 47,
+          "types": {
+            "session_created": 1,
+            "initialized": 1,
+            "session_ready": 1,
+            "session_update": 39,
+            "update:available_commands_update": 2,
+            "user_message": 2,
+            "update:session_info_update": 1,
+            "update:config_option_update": 1,
+            "update:usage_update": 2,
+            "update:agent_message_chunk": 17,
+            "turn_finished": 2,
+            "update:agent_thought_chunk": 16,
+            "disconnected": 1
+          },
+          "prompts": [
+            {
+              "seq": 6,
+              "text": "Reply exactly WORK_WEB_ACP_OK. Do not use tools."
+            },
+            {
+              "seq": 13,
+              "text": "Use the apply_patch tool (not shell) to create a file named denied.txt in the current working directory containing exactly DENIED_ACP. Do not use any other tool."
+            }
+          ],
+          "agentText": "WORK_WEB_ACP_OKI can't do this because I don't have an `apply_patch` tool. You also told me not to use any other tool, so I haven't created `denied.txt`.\n\nIf you'd like, I can create it with the `create` tool instead.",
+          "permissions": [],
+          "tools": [],
+          "cwd": "/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/fdd5349b-43af-47fa-a3fc-b1400a4a774f",
+          "agentInfo": {
+            "name": "Copilot",
+            "title": "Copilot",
+            "version": "1.0.114"
+          },
+          "acpSessionId": "5010d43c-6793-46b9-916e-d1ff183fe2a0",
+          "initialModel": "claude-sonnet-5.5",
+          "currentModel": "claude-sonnet-5.5",
+          "lastStopReason": "end_turn",
+          "fileEffects": {
+            "denied.txt": {
+              "exists": false
+            },
+            "allowed.txt": {
+              "exists": false
+            },
+            "pending.txt": {
+              "exists": false
+            },
+            "cancelled.txt": {
+              "exists": false
+            },
+            "cancel-now.txt": {
+              "exists": false
+            }
+          }
+        },
+        {
+          "pluginSessionId": "2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5",
+          "seq": 49,
+          "types": {
+            "session_created": 1,
+            "initialized": 1,
+            "session_ready": 1,
+            "session_update": 28,
+            "update:available_commands_update": 2,
+            "user_message": 5,
+            "update:session_info_update": 1,
+            "update:config_option_update": 1,
+            "update:usage_update": 6,
+            "update:agent_message_chunk": 13,
+            "turn_finished": 5,
+            "update:tool_call": 3,
+            "permission_requested": 3,
+            "permission_resolved": 3,
+            "update:tool_call_update": 2,
+            "cancel_requested": 1,
+            "disconnected": 1
+          },
+          "prompts": [
+            {
+              "seq": 6,
+              "text": "Reply exactly WORK_WEB_ACP_OK. Do not use tools."
+            },
+            {
+              "seq": 13,
+              "text": "Use the create tool (not shell) to create a file named denied.txt in the current working directory containing exactly DENIED_ACP. Do not use any other tool."
+            },
+            {
+              "seq": 21,
+              "text": "Use the create tool (not shell) to create a file named allowed.txt in the current working directory containing exactly ALLOWED_ACP. Do not use any other tool."
+            },
+            {
+              "seq": 36,
+              "text": "Use the create tool (not shell) to create a file named pending.txt in the current working directory containing exactly PENDING_ACP. Do not use any other tool."
+            },
+            {
+              "seq": 44,
+              "text": "Reply exactly REFRESH_CONTINUED. Do not use tools."
+            }
+          ],
+          "agentText": "WORK_WEB_ACP_OKInfo: Operation cancelled by userInfo: /home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/allowed.txtI created `allowed.txt` in the current working directory. It contains exactly `ALLOWED_ACP`.Info: Operation cancelled by userREFRESH_CONTINUED",
+          "permissions": [
+            {
+              "type": "permission_requested",
+              "seq": 16,
+              "requestId": "5bffd888-60d5-4ac2-9bcf-5fc6ff966550",
+              "turnId": "462fffd9-9df8-436e-a116-552d9f3124ba"
+            },
+            {
+              "type": "permission_resolved",
+              "seq": 17,
+              "requestId": "5bffd888-60d5-4ac2-9bcf-5fc6ff966550",
+              "optionId": "reject_once",
+              "reason": "user"
+            },
+            {
+              "type": "permission_requested",
+              "seq": 24,
+              "requestId": "fa3fee6e-61c9-45a3-bbfc-bb385da64972",
+              "turnId": "f45e5896-9a4b-419e-b0db-b04653ec1788"
+            },
+            {
+              "type": "permission_resolved",
+              "seq": 25,
+              "requestId": "fa3fee6e-61c9-45a3-bbfc-bb385da64972",
+              "optionId": "allow_once",
+              "reason": "user"
+            },
+            {
+              "type": "permission_requested",
+              "seq": 39,
+              "requestId": "69c47cf0-c9c0-48d3-87b2-8c119c89e333",
+              "turnId": "5dd3b95d-27a7-43f4-90ea-d26be8b5512d"
+            },
+            {
+              "type": "permission_resolved",
+              "seq": 40,
+              "requestId": "69c47cf0-c9c0-48d3-87b2-8c119c89e333",
+              "optionId": null,
+              "reason": "cancelled"
+            }
+          ],
+          "tools": [
+            {
+              "toolCallId": "toolu_01TSbCCCkFbuc47gzaBtq9Uh",
+              "title": "Creating ...2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/denied.txt",
+              "kind": "edit",
+              "status": "pending"
+            },
+            {
+              "toolCallId": "toolu_01TSbCCCkFbuc47gzaBtq9Uh",
+              "status": "failed"
+            },
+            {
+              "toolCallId": "toolu_01LFMFJDeegd9qFLxMmm8U8j",
+              "title": "Creating ...b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/allowed.txt",
+              "kind": "edit",
+              "status": "pending"
+            },
+            {
+              "toolCallId": "toolu_01LFMFJDeegd9qFLxMmm8U8j",
+              "status": "completed"
+            },
+            {
+              "toolCallId": "toolu_01FiyD3z3VJ3MyGYCp6DEVt6",
+              "title": "Creating ...b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/pending.txt",
+              "kind": "edit",
+              "status": "pending"
+            }
+          ],
+          "cwd": "/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5",
+          "agentInfo": {
+            "name": "Copilot",
+            "title": "Copilot",
+            "version": "1.0.114"
+          },
+          "acpSessionId": "7e84f089-83b9-4632-9b19-6b2d8dd8cb69",
+          "initialModel": "claude-sonnet-5.5",
+          "currentModel": "claude-sonnet-5.5",
+          "lastStopReason": "end_turn",
+          "fileEffects": {
+            "denied.txt": {
+              "exists": false
+            },
+            "allowed.txt": {
+              "exists": true,
+              "bytes": 11,
+              "sha256": "01e7037598ccc950c394967581aa6932cc929dd25f4797242b8f26f14eb9c23c",
+              "mtimeNs": "1795149376104382878",
+              "matchesAllowedLiteral": true
+            },
+            "pending.txt": {
+              "exists": false
+            },
+            "cancelled.txt": {
+              "exists": false
+            },
+            "cancel-now.txt": {
+              "exists": false
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

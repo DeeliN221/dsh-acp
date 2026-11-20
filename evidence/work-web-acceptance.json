@@ -1,0 +1,720 @@
+{
+  "startedAt": "2026-11-20T04:35:56.045Z",
+  "url": "http://127.0.0.1:3208",
+  "previewNotice": {
+    "present": true,
+    "ariaLabel": "Preview Notice",
+    "continued": true,
+    "text": "Preview Notice DeepSeek Harness 0.2 is still in preview, and many areas need continued improvement and refinement. We welcome feedback and suggestions from all developers and users. The new desktop app now targets a broad range of users, while developer-related advanced features can be enabled in the settings. DeepSeek Harness’s product features and plugin APIs are expected to continue rapid iteration and evolution, and will gradually stabilize over time. We look forward to exploring the limits of intelligence together with users and developers around the world, building on open-source, reusable, and composable infrastructure. We welcome everyone to bring their ideas to life with DeepSeek Harness and participate in the community to enrich the plugin ecosystem. Continue",
+    "screenshot": "evidence/screenshots/00-native-preview-notice.png",
+    "nextDialog": {
+      "count": 1,
+      "name": "Get started"
+    },
+    "dismissedWith": "Escape (isolated profile has no DSH account/API key; no provider configured)"
+  },
+  "session": {
+    "pluginId": "2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5",
+    "cwd": "/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5",
+    "state": "starting",
+    "seq": 1,
+    "acpSessionId": "7e84f089-83b9-4632-9b19-6b2d8dd8cb69",
+    "modelsCurrent": "claude-sonnet-5.5",
+    "captureNote": "create-time snapshot raced before session/new completed; ACP id/model taken from the post-prompt1 and refresh snapshots (same session)"
+  },
+  "prompt1": {
+    "text": "Reply exactly WORK_WEB_ACP_OK. Do not use tools.",
+    "chunks": [
+      {
+        "t": 3919,
+        "text": "WORK_WEB_",
+        "messageId": "18880131-4f28-4865-a7d3-c35ef9fa90b2"
+      },
+      {
+        "t": 3919,
+        "text": "ACP_OK",
+        "messageId": "18880131-4f28-4865-a7d3-c35ef9fa90b2"
+      }
+    ],
+    "reply": "WORK_WEB_ACP_OK",
+    "stopReason": "end_turn",
+    "elapsedMs": 4588,
+    "modelFromState": "claude-sonnet-5.5",
+    "detailsText": "会话详情 ACP ID: 7e84f089-83b9-4632-9b19-6b2d8dd8cb69 模型: claude-sonnet-5.5 测试目录: /home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5 Host 重启后只读归档，不自动恢复。",
+    "configOptionUpdates": [
+      [
+        {
+          "currentValue": "https://agentclientprotocol.com/protocol/session-modes#agent",
+          "options": [
+            {
+              "value": "https://agentclientprotocol.com/protocol/session-modes#agent",
+              "name": "Agent",
+              "description": "Default agent mode for conversational interactions"
+            },
+            {
+              "value": "https://agentclientprotocol.com/protocol/session-modes#plan",
+              "name": "Plan",
+              "description": "Plan mode for creating and executing multi-step plans"
+            },
+            {
+              "value": "https://agentclientprotocol.com/protocol/session-modes#autopilot",
+              "name": "Autopilot",
+              "description": "Autonomous mode that enables allow-all and runs until task completion without user interaction (experimental)"
+            }
+          ],
+          "type": "select",
+          "id": "mode",
+          "name": "Mode",
+          "description": "Controls how Copilot responds: a conversational agent, planning multi-step work, or autonomous autopilot.",
+          "category": "mode"
+        },
+        {
+          "currentValue": "claude-sonnet-5.5",
+          "options": [
+            {
+              "value": "auto",
+              "name": "Auto",
+              "description": "Let Copilot pick the best model"
+            },
+            {
+              "value": "auto",
+              "name": "Auto",
+              "description": "Auto"
+            },
+            {
+              "value": "claude-sonnet-5.5",
+              "name": "Claude Sonnet 5.5",
+              "description": "Versatile · Medium cost"
+            },
+            {
+              "value": "claude-sonnet-5",
+              "name": "Claude Sonnet 5",
+              "description": "Versatile · Medium cost"
+            },
+            {
+              "value": "claude-fable-5.2",
+              "name": "Claude Fable 5.2",
+              "description": "Powerful · Very high cost"
+            },
+            {
+              "value": "claude-fable-5.1",
+              "name": "Claude Fable 5.1",
+              "description": "Powerful · Very high cost"
+            },
+            {
+              "value": "claude-fable-5",
+              "name": "Claude Fable 5",
+              "description": "Powerful · Very high cost"
+            },
+            {
+              "value": "claude-opus-5.5",
+              "name": "Claude Opus 5.5",
+              "description": "Powerful · High cost"
+            },
+            {
+              "value": "claude-opus-4.8-fast",
+              "name": "Claude Opus 4.8 (fast mode)",
+              "description": "Powerful · Very high cost"
+            },
+            {
+              "value": "claude-haiku-5.5",
+              "name": "Claude Haiku 5.5",
+              "description": "Lightweight · Low cost"
+            },
+            {
+              "value": "claude-haiku-4.5",
+              "name": "Claude Haiku 4.5",
+              "description": "Lightweight · Low cost"
+            },
+            {
+              "value": "gpt-6.2-sol",
+              "name": "GPT-6.2 Sol",
+              "description": "Powerful · Medium cost"
+            },
+            {
+              "value": "gpt-6.2-astra",
+              "name": "GPT-6.2 Astra",
+              "description": "Powerful · Very high cost"
+            },
+            {
+              "value": "gpt-6.1-sol",
+              "name": "GPT-6.1 Sol",
+              "description": "Powerful · Medium cost"
+            },
+            {
+              "value": "gpt-6.1-terra",
+              "name": "GPT-6.1 Terra",
+              "description": "Versatile · Low cost"
+            },
+            {
+              "value": "gpt-6-sol",
+              "name": "GPT-6 Sol",
+              "description": "Powerful · Medium cost"
+            },
+            {
+              "value": "gpt-6-luna",
+              "name": "GPT-6 Luna",
+              "description": "Lightweight · Low cost"
+            },
+            {
+              "value": "gpt-6-astra",
+              "name": "GPT-6 Astra",
+              "description": "Powerful · Very high cost"
+            },
+            {
+              "value": "gpt-5.6-sol",
+              "name": "GPT-5.6 Sol",
+              "description": "Powerful · High cost"
+            },
+            {
+              "value": "gpt-5.6-luna",
+              "name": "GPT-5.6 Luna",
+              "description": "Lightweight · Low cost"
+            },
+            {
+              "value": "gpt-5.3-codex",
+              "name": "GPT-5.3-Codex",
+              "description": "Powerful · Medium cost"
+            },
+            {
+              "value": "mai-code-1.1-flash",
+              "name": "MAI-Code-1.1-Flash",
+              "description": "Lightweight · Low cost"
+            },
+            {
+              "value": "gemini-4-carbon",
+              "name": "Gemini 4 Carbon",
+              "description": "Powerful · Medium cost"
+            },
+            {
+              "value": "gemini-4-argon",
+              "name": "Gemini 4 Argon",
+              "description": "Powerful · Medium cost"
+            },
+            {
+              "value": "gemini-3.8-flash",
+              "name": "Gemini 3.8 Flash",
+              "description": "Versatile · Low cost"
+            },
+            {
+              "value": "grok-4.7",
+              "name": "Grok 4.7",
+              "description": "Versatile · Medium cost"
+            },
+            {
+              "value": "grok-4.6",
+              "name": "Grok 4.6",
+              "description": "Versatile · Medium cost"
+            },
+            {
+              "value": "kimi-k3",
+              "name": "Kimi K3",
+              "description": "Powerful · Medium cost"
+            },
+            {
+              "value": "gemini-4-hydrogen",
+              "name": "Gemini 4 Hydrogen",
+              "description": "Versatile · Medium cost"
+            },
+            {
+              "value": "gemini-4-neon",
+              "name": "Gemini 4 Neon",
+              "description": "Versatile · Medium cost"
+            },
+            {
+              "value": "mai-code-2-flash",
+              "name": "MAI Code 2 Flash",
+              "description": "Lightweight · Low cost"
+            },
+            {
+              "value": "mai-code-2",
+              "name": "MAI Code 2",
+              "description": "Powerful · Low cost"
+            }
+          ],
+          "type": "select",
+          "id": "model",
+          "name": "Model",
+          "description": "The AI model Copilot uses to generate responses.",
+          "category": "model"
+        },
+        {
+          "currentValue": "medium",
+          "options": [
+            {
+              "value": "low",
+              "name": "low",
+              "description": "Minimal reasoning before responding."
+            },
+            {
+              "value": "medium",
+              "name": "medium",
+              "description": "Balanced reasoning and speed."
+            },
+            {
+              "value": "high",
+              "name": "high",
+              "description": "More thorough reasoning; slower responses."
+            },
+            {
+              "value": "xhigh",
+              "name": "xhigh",
+              "description": "Extensive reasoning for the hardest problems."
+            },
+            {
+              "value": "max",
+              "name": "max",
+              "description": "Maximum reasoning; slowest but most thorough."
+            }
+          ],
+          "type": "select",
+          "id": "reasoning_effort",
+          "name": "Reasoning Effort",
+          "description": "How much reasoning the model performs before responding. Higher effort can improve quality at the cost of speed.",
+          "category": "thought_level"
+        },
+        {
+          "currentValue": "off",
+          "options": [
+            {
+              "value": "on",
+              "name": "On",
+              "description": "Automatically approve all tool, path, and URL requests"
+            },
+            {
+              "value": "off",
+              "name": "Off",
+              "description": "Require approval for tool, path, and URL requests"
+            }
+          ],
+          "type": "select",
+          "id": "allow_all",
+          "name": "Allow All",
+          "description": "Controls whether Copilot prompts for approval before using tools, accessing paths, or fetching URLs.",
+          "category": "permissions"
+        }
+      ]
+    ],
+    "seqAfter": 12
+  },
+  "reject": {
+    "prompt": "Use the create tool (not shell) to create a file named denied.txt in the current working directory containing exactly DENIED_ACP. Do not use any other tool.",
+    "toolCall": {
+      "toolCallId": "toolu_01TSbCCCkFbuc47gzaBtq9Uh",
+      "kind": "edit",
+      "status": "pending",
+      "title": "Create file",
+      "locations": [
+        {
+          "path": "/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/denied.txt"
+        }
+      ],
+      "rawInput": {
+        "fileName": "/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/denied.txt",
+        "diff": "\ndiff --git a/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/denied.txt b/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/denied.txt\ncreate file mode 100644\nindex 0000000..0000000\n--- a/dev/null\n+++ b/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/denied.txt\n@@ -1,0 +1,1 @@\n+DENIED_ACP\n"
+      }
+    },
+    "options": [
+      {
+        "optionId": "allow_once",
+        "name": "Allow once",
+        "kind": "allow_once"
+      },
+      {
+        "optionId": "reject_once",
+        "name": "Deny",
+        "kind": "reject_once"
+      }
+    ],
+    "decided": "web click 拒绝本次",
+    "after": {
+      "state": "idle",
+      "stopReason": "end_turn",
+      "file": {
+        "exists": false
+      },
+      "chunks": "Info: Operation cancelled by user"
+    }
+  },
+  "allow": {
+    "prompt": "Use the create tool (not shell) to create a file named allowed.txt in the current working directory containing exactly ALLOWED_ACP. Do not use any other tool.",
+    "toolCall": {
+      "toolCallId": "toolu_01LFMFJDeegd9qFLxMmm8U8j",
+      "kind": "edit",
+      "status": "pending",
+      "title": "Create file",
+      "locations": [
+        {
+          "path": "/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/allowed.txt"
+        }
+      ],
+      "rawInput": {
+        "fileName": "/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/allowed.txt",
+        "diff": "\ndiff --git a/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/allowed.txt b/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/allowed.txt\ncreate file mode 100644\nindex 0000000..0000000\n--- a/dev/null\n+++ b/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/allowed.txt\n@@ -1,0 +1,1 @@\n+ALLOWED_ACP\n"
+      }
+    },
+    "options": [
+      {
+        "optionId": "allow_once",
+        "name": "Allow once",
+        "kind": "allow_once"
+      },
+      {
+        "optionId": "reject_once",
+        "name": "Deny",
+        "kind": "reject_once"
+      }
+    ],
+    "decided": "web click 允许本次",
+    "after": {
+      "state": "idle",
+      "stopReason": "end_turn",
+      "file": {
+        "exists": true,
+        "size": 11,
+        "mtimeMs": 1795149376104.3828,
+        "content": "ALLOWED_ACP"
+      },
+      "chunks": "Info: /home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/allowed.txtI created `allowed.txt` in the current working directory. It contains exactly `ALLOWED_ACP`."
+    }
+  },
+  "pendingValidation": {
+    "prompt": "Use the create tool (not shell) to create a file named pending.txt in the current working directory containing exactly PENDING_ACP. Do not use any other tool.",
+    "toolCall": {
+      "toolCallId": "toolu_01FiyD3z3VJ3MyGYCp6DEVt6",
+      "kind": "edit",
+      "status": "pending",
+      "title": "Create file",
+      "locations": [
+        {
+          "path": "/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/pending.txt"
+        }
+      ],
+      "rawInput": {
+        "fileName": "/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/pending.txt",
+        "diff": "\ndiff --git a/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/pending.txt b/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/pending.txt\ncreate file mode 100644\nindex 0000000..0000000\n--- a/dev/null\n+++ b/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/pending.txt\n@@ -1,0 +1,1 @@\n+PENDING_ACP\n"
+      }
+    },
+    "wrongAcpId": {
+      "payload": {
+        "acpSessionId": "<random-uuid>",
+        "requestId": "69c47cf0-c9c0-48d3-87b2-8c119c89e333",
+        "turnId": "5dd3b95d-27a7-43f4-90ea-d26be8b5512d",
+        "optionId": "allow_once"
+      },
+      "result": {
+        "ok": false,
+        "error": {
+          "code": "copilot-acp-error",
+          "message": "Permission is stale or belongs to another session/turn",
+          "details": {}
+        }
+      },
+      "stillPending": true
+    },
+    "afterCancel": {
+      "state": "idle",
+      "stopReason": "cancelled",
+      "pending": 0,
+      "file": {
+        "exists": false
+      }
+    },
+    "staleApprove": {
+      "ok": false,
+      "error": {
+        "code": "copilot-acp-error",
+        "message": "Permission is stale or belongs to another session/turn",
+        "details": {}
+      }
+    }
+  },
+  "refresh": {
+    "before": {
+      "pluginId": "2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5",
+      "acpSessionId": "7e84f089-83b9-4632-9b19-6b2d8dd8cb69",
+      "seq": 43,
+      "state": "idle",
+      "counts": {
+        "prompts": 4,
+        "tools": 3,
+        "chunks": 11
+      },
+      "file": {
+        "exists": true,
+        "size": 11,
+        "mtimeMs": 1795149376104.3828,
+        "content": "ALLOWED_ACP"
+      }
+    },
+    "after": {
+      "pluginId": "2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5",
+      "acpSessionId": "7e84f089-83b9-4632-9b19-6b2d8dd8cb69",
+      "seq": 43,
+      "state": "idle",
+      "counts": {
+        "prompts": 4,
+        "tools": 3,
+        "chunks": 11
+      },
+      "file": {
+        "exists": true,
+        "size": 11,
+        "mtimeMs": 1795149376104.3828,
+        "content": "ALLOWED_ACP"
+      },
+      "detailsText": "会话详情 ACP ID: 7e84f089-83b9-4632-9b19-6b2d8dd8cb69 模型: claude-sonnet-5.5 测试目录: /home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5 Host 重启后只读归档，不自动恢复。"
+    },
+    "equal": {
+      "pluginId": true,
+      "acpSessionId": true,
+      "seq": true,
+      "counts": true,
+      "file": true
+    },
+    "continued": {
+      "prompt": "Reply exactly REFRESH_CONTINUED. Do not use tools.",
+      "reply": "REFRESH_CONTINUED",
+      "stopReason": "end_turn",
+      "seqAfter": 48
+    }
+  },
+  "advertised": {
+    "count": 86,
+    "hasSlashUsage": true,
+    "hasSlashSession": true,
+    "hasSlashModel": true,
+    "usageEntry": {
+      "name": "usage",
+      "description": "Display session usage metrics and statistics"
+    },
+    "sessionEntry": {
+      "name": "session",
+      "description": "View and manage sessions",
+      "input": {
+        "hint": "[info|checkpoints|files|plan|rename]"
+      }
+    },
+    "modelEntry": {
+      "name": "model",
+      "description": "Select the AI model for this session (use 'auto' to let Copilot pick automatically). Use /config model to set the user default, '--repo'/'--local' to set the repo default, or 'plan'/'--plan' to set the plan-mode model.",
+      "input": {
+        "hint": "model"
+      }
+    },
+    "sampleNames": [
+      "add-dir",
+      "allow-all",
+      "permissions",
+      "autopilot",
+      "compact",
+      "blame",
+      "chronicle",
+      "context",
+      "cwd",
+      "env",
+      "every",
+      "after",
+      "fleet",
+      "index",
+      "init",
+      "list-dirs",
+      "mcp",
+      "memory",
+      "model",
+      "plan",
+      "plugin",
+      "rename",
+      "research",
+      "remote",
+      "reset-allowed-tools"
+    ]
+  },
+  "screenshots": [
+    {
+      "name": "00-native-preview-notice",
+      "path": "evidence/screenshots/00-native-preview-notice.png"
+    },
+    {
+      "name": "01-panel-before-create",
+      "path": "evidence/screenshots/01-panel-before-create.png"
+    },
+    {
+      "name": "02-session-created",
+      "path": "evidence/screenshots/02-session-created.png"
+    },
+    {
+      "name": "03-stream-work-web-acp-ok",
+      "path": "evidence/screenshots/03-stream-work-web-acp-ok.png"
+    },
+    {
+      "name": "04-permission-deny-pending",
+      "path": "evidence/screenshots/04-permission-deny-pending.png"
+    },
+    {
+      "name": "05-permission-denied-result",
+      "path": "evidence/screenshots/05-permission-denied-result.png"
+    },
+    {
+      "name": "06-permission-allow-pending",
+      "path": "evidence/screenshots/06-permission-allow-pending.png"
+    },
+    {
+      "name": "07-permission-allowed-result",
+      "path": "evidence/screenshots/07-permission-allowed-result.png"
+    },
+    {
+      "name": "08-cancel-pending",
+      "path": "evidence/screenshots/08-cancel-pending.png"
+    },
+    {
+      "name": "09-after-cancel",
+      "path": "evidence/screenshots/09-after-cancel.png"
+    },
+    {
+      "name": "10-after-refresh",
+      "path": "evidence/screenshots/10-after-refresh.png"
+    },
+    {
+      "name": "11-refresh-continued",
+      "path": "evidence/screenshots/11-refresh-continued.png"
+    },
+    {
+      "name": "12-final-continued-visible",
+      "path": "evidence/screenshots/12-final-continued-visible.png"
+    }
+  ],
+  "errors": [],
+  "finishedAt": "2026-11-20T04:36:29.872Z",
+  "cleanup": {
+    "closed": {
+      "ok": true,
+      "value": {
+        "ok": true
+      }
+    },
+    "listAfter": [
+      {
+        "id": "116bd3bb-6238-4e81-8595-072d2618a6a4",
+        "acpSessionId": "7b39c6a3-3fc7-47a6-9bfd-039e7a8a7e30",
+        "state": "idle",
+        "cwd": "/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/116bd3bb-6238-4e81-8595-072d2618a6a4",
+        "seq": 5
+      },
+      {
+        "id": "fdd5349b-43af-47fa-a3fc-b1400a4a774f",
+        "acpSessionId": "5010d43c-6793-46b9-916e-d1ff183fe2a0",
+        "state": "idle",
+        "cwd": "/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/fdd5349b-43af-47fa-a3fc-b1400a4a774f",
+        "seq": 46
+      },
+      {
+        "id": "2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5",
+        "acpSessionId": "7e84f089-83b9-4632-9b19-6b2d8dd8cb69",
+        "state": "disconnected",
+        "cwd": "/home/zzl/projects/dsh-copilot-acp-validation/.runtime/copilot-workspaces/2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5",
+        "seq": 49
+      }
+    ]
+  },
+  "consoleErrors": [],
+  "detailsConsistency": {
+    "acpIdInDetails": true,
+    "modelInDetails": true,
+    "cwdInDetails": true,
+    "acpId": "7e84f089-83b9-4632-9b19-6b2d8dd8cb69",
+    "model": "claude-sonnet-5.5"
+  },
+  "finalVisible": {
+    "screenshot": "evidence/screenshots/12-final-continued-visible.png",
+    "capturedAt": "2026-11-20T04:43:04.758Z",
+    "pluginId": "2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5",
+    "state": "archived",
+    "seq": 49,
+    "counts": {
+      "prompts": 5,
+      "chunks": 13,
+      "tools": 3
+    },
+    "visibleReply": true,
+    "copilotRow": "Copilot REFRESH_CONTINUED",
+    "statusText": "本轮结束 · end_turn; Session closed by user",
+    "sentNewPrompt": false,
+    "ranWrites": false,
+    "note": "11-refresh-continued.png 是流式进行中的时序截图；12 为同一会话在 DOM 中实际可见最终回复后的补拍，未发送新 prompt、未重跑写入。"
+  },
+  "runtime": {
+    "url": "http://127.0.0.1:3208",
+    "jobId": "bash-9b660793f3f449c0",
+    "pid": 3040511,
+    "command": "node .../@deepseek-ai/dsh/lib/bin.js copilotacp --host 127.0.0.1 --port 3208 --no-open",
+    "startedAt": "2026-11-20T12:42:33+08:00",
+    "stoppedAt": "2026-11-20T12:43:27+08:00",
+    "stop": "job_kill (bash-9b660793f3f449c0) -> 3208 free, no dsh/copilot/chromium residue",
+    "priorRuns": [
+      {
+        "jobId": "bash-70791070cbd3423b",
+        "purpose": "acceptance run",
+        "stop": "job_kill, 3208 free"
+      },
+      {
+        "jobId": "bash-0b2c028930e34d98",
+        "purpose": "preview-notice replay",
+        "stop": "job_kill, 3208 free"
+      }
+    ],
+    "tokenInEvidence": false,
+    "tokenNote": "browser access token never recorded or printed"
+  },
+  "advertisedReadOnly": {
+    "capturedFrom": "session/update available_commands_update (ACP events persisted in display.jsonl)",
+    "count": 86,
+    "slashUsage": {
+      "name": "usage",
+      "description": "Display session usage metrics and statistics"
+    },
+    "slashSession": {
+      "name": "session",
+      "description": "View and manage sessions",
+      "input": {
+        "hint": "[info|checkpoints|files|plan|rename]"
+      }
+    },
+    "slashModel": {
+      "name": "model",
+      "description": "Select the AI model for this session (use 'auto' to let Copilot pick automatically). Use /config model to set the user default, '--repo'/'--local' to set the repo default, or 'plan'/'--plan' to set the plan-mode model.",
+      "input": {
+        "hint": "model"
+      }
+    },
+    "executed": false,
+    "note": "只读核查 advertised 名称/描述，未发送 /usage /session /model 命令，未改模型/权限/计费。"
+  },
+  "providerSource": {
+    "cli": {
+      "path": "/home/zzl/.local/bin/copilot",
+      "version": "1.0.114"
+    },
+    "authMethods": [
+      "copilot-login"
+    ],
+    "dshProfileProvider": "none configured (isolated profile only had base+web-app+dsh-copilot-acp; Get started gate dismissed with Escape)",
+    "bundleConfig": {
+      "executable": "/home/zzl/.local/bin/copilot",
+      "args": [
+        "--acp",
+        "--stdio"
+      ]
+    },
+    "providersJson": {
+      "paths": [
+        "~/.copilot/providers.json",
+        "~/.config/github-copilot/providers.json"
+      ],
+      "exists": false,
+      "contentsRead": false
+    },
+    "model": "claude-sonnet-5.5",
+    "billing": "unchanged; no Magpie/BYOK"
+  }
+}

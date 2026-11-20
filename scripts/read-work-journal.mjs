@@ -9,7 +9,8 @@ for parent in [root,root/'.runtime']:
    if d.is_dir() and p.is_file() and root in p.resolve().parents:journals.append(p)
 result={'observedAt':datetime.datetime.now(datetime.timezone.utc).isoformat(),'journals':[]}
 for path in journals:
- data=path.read_bytes();sessions={}
+ with path.open('rb') as source:data=source.read(2097152)
+ sessions={}
  for line in data.decode().splitlines():
   try:e=json.loads(line)
   except:continue
@@ -32,12 +33,12 @@ for path in journals:
   s['agentText']=s['agentText'][-8000:];cwd=pathlib.Path(s.get('cwd','/')).resolve()
   if root in cwd.parents:
    s['fileEffects']={}
-   for name in ['denied.txt','allowed.txt','cancelled.txt','cancel-now.txt']:
+   for name in ['denied.txt','allowed.txt','pending.txt','cancelled.txt','cancel-now.txt']:
     p=cwd/name;item={'exists':p.is_file() and not p.is_symlink()}
     if item['exists'] and root in p.resolve().parents:
-     content=p.read_bytes();item.update({'bytes':len(content),'sha256':hashlib.sha256(content).hexdigest(),'mtimeNs':p.stat().st_mtime_ns})
+     content=p.read_bytes();item.update({'bytes':len(content),'sha256':hashlib.sha256(content).hexdigest(),'mtimeNs':str(p.stat().st_mtime_ns),'matchesAllowedLiteral':content==b'ALLOWED_ACP' if name=='allowed.txt' else None})
     s['fileEffects'][name]=item
- result['journals'].append({'path':str(path),'sha256':hashlib.sha256(data).hexdigest(),'sessions':list(sessions.values())})
+ result['journals'].append({'path':str(path),'fileBytes':path.stat().st_size,'readBytes':len(data),'truncated':path.stat().st_size>len(data),'sha256':hashlib.sha256(data).hexdigest(),'sessions':list(sessions.values())})
 print(json.dumps(result,ensure_ascii=False))
 `;
-const c=spawn('ssh',['-T','-o','BatchMode=yes','-o','ConnectTimeout=8','-o','ConnectionAttempts=1','work','wsl.exe -d Ubuntu --exec python3 -'],{stdio:['pipe','pipe','pipe']});let out='';c.stdout.on('data',d=>out+=d);c.stderr.on('data',()=>{});c.stdin.on('error',()=>{});c.stdin.end(code);const timer=setTimeout(()=>c.kill('SIGKILL'),25000);const exit=await new Promise((resolve,reject)=>{c.once('error',reject);c.once('close',(code,signal)=>resolve({code,signal}));});clearTimeout(timer);if(exit.code!==0){console.log({ok:false,exit});process.exitCode=1;}else{const value=JSON.parse(out.trim());await writeFile('evidence/work-host-journal-summary.json',JSON.stringify(value,null,2)+'\n');console.log(JSON.stringify(value,null,2));}
+const c=spawn('ssh',['-T','-o','BatchMode=yes','-o','ConnectTimeout=8','-o','ConnectionAttempts=1','work','wsl.exe -d Ubuntu --exec python3 -'],{stdio:['pipe','pipe','pipe']});let out='';c.stdout.on('data',d=>out+=d);c.stderr.on('data',()=>{});c.stdin.on('error',()=>{});c.stdin.end(code);const timer=setTimeout(()=>c.kill('SIGKILL'),60000);const exit=await new Promise((resolve,reject)=>{c.once('error',reject);c.once('close',(code,signal)=>resolve({code,signal}));});clearTimeout(timer);if(exit.code!==0){console.log({ok:false,exit});process.exitCode=1;}else{const value=JSON.parse(out.trim());await writeFile('evidence/work-host-journal-summary.json',JSON.stringify(value,null,2)+'\n');console.log(JSON.stringify(value,null,2));}

@@ -1,0 +1,19 @@
+{
+  "checkedAt": "2026-11-20T04:43:04.758Z",
+  "url": "http://127.0.0.1:3208",
+  "target": "2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5",
+  "sentNewPrompt": false,
+  "ranWrites": false,
+  "state": "archived",
+  "seq": 49,
+  "counts": {
+    "prompts": 5,
+    "chunks": 13,
+    "tools": 3
+  },
+  "visibleReply": true,
+  "copilotRow": "Copilot REFRESH_CONTINUED",
+  "panelTail": "具 toolu_01LFMFJDeegd9qFLxMmm8U8j · completed Copilot I created `allowed.txt` in the current working directory. It contains exactly `ALLOWED_ACP`. 状态 本轮结束 · end_turn 你 Use the create tool (not shell) to create a file named pending.txt in the current working directory containing exactly PENDING_ACP. Do not use any other tool. 工具 Creating ...b4777f8-5ddb-47b7-83f5-8b72ce17a4d5/pending.txt · pending Copilot Info: Operation cancelled by user 状态 本轮结束 · cancelled 你 Reply exactly REFRESH_CONTINUED. Do not use tools. Copilot REFRESH_CONTINUED 状态 本轮结束 · end_turn 状态 Session closed by user 消息 发送 取消任务 关闭会话",
+  "screenshot": "evidence/screenshots/12-final-continued-visible.png",
+  "snapshotMatchesJson": true
+}

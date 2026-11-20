@@ -1,69 +1,99 @@
-# 官方 Copilot ACP → DSH Web 最小原型验收
+# 官方 Copilot ACP → DSH Web 原型验收
 
-最新返工：按用户指示优先切换work WSL现有官方Copilot登录。已实际取回官方CLI1.0.114的initialize/session/new/prompt成功JSON，模型claude-sonnet-5.5，两个chunk合成WORK_ACP_OK、end_turn、无错误。原0.1.1包已同步并校验，真正DSH网页完整验收与非BYOK来源最终核对进行中，不再要求NAS/Mac重新登录。work真实证据见 [探测JSON](evidence/work-official-probe.json)、[包传输校验](evidence/work-bundle-transfer.json)、[远端阶段报告](evidence/REPORT-WORK.md)。下文Mac认证条件是历史记录，不再作为全任务继续的前提。
+日期：2026-11-20（Asia/Shanghai）。源码唯一 owner：NAS；分支：feat/copilot-acp-poc。
 
-先前状态：官方网页核心流程在0.1.0已通过；0.1.1最终官方新会话复验尚未通过。Mac默认钥匙串现已锁定（Security.framework只读标志unlocked=false），新CLI返回Authentication required。需要Mac本机正常解锁后复验；未读取、请求或导出密码/凭据。
+**0.1.1 已在 work WSL 的真实 DSH 原生面板完成本次最小原型验收。** NAS已独立核对网页JSON、完整Host日志投影、实际文件、最终稳定截图和运行清理报告；交付证据一致性检查全部通过。测试实例已停止、3208端口已释放；生产DSH未修改。旧Mac钥匙串条件不再是本任务前提，没有要求NAS/Mac重新登录。最终机器校验见 [delivery-verification.json](evidence/delivery-verification.json)。
 
-日期：2026-11-20（Asia/Shanghai）。源码 owner：本 NAS 会话。仓库分支 `feat/copilot-acp-poc`。实现为 **DSH 原生插件面板 + Host ACP client**，不替换核心聊天后端，不自动继承 DSH 工具、记忆或子智能体。
+## 产品范围与交付
 
-## 已核对的真实结果
+这是 DSH 原生插件面板和Host ACP client，通过官方CLI子进程的stdio协议提供Copilot前端；不是把Copilot变成DSH裸LLM，不替换原生聊天后端，不声称自动继承DSH工具、记忆或子智能体。
 
-官方 CLI 1.0.114 从任务目录隔离安装，stdio ACP initialize/session/new 成功；在 Mac 现有认证下真实模型返回 `ACP_OK`，DSH 网页返回 `WEB_ACP_OK`。真实 per-turn config model 为 `gpt-5.6-luna`，初始 newSession 旧值 `claude-sonnet-5.5` 不作为实际模型。
+已实测的原包：[dsh-copilot-acp-0.1.1.tgz](dsh-copilot-acp-0.1.1.tgz)，12001bytes，SHA256：
 
-网页核心流程在0.1.0实际通过：
+	fb49ae72e52d3956bd3908bf4c43ec1113b39a053613d4b510a3a9bf63408fd8
 
-| 项目 | 实际证据 |
+原型源码修复提交317322c；本轮未修改或重打该包，实际安装与验收使用同一哈希。包内README是打包时历史快照，最新状态以本报告和包外证据为准。
+
+## 官方身份、模型与登录路径
+
+work现有CLI入口为/home/zzl/.local/bin/copilot，实际解析到官方@github/copilot/npm-loader.js；运行原生文件位于官方@github/copilot-linux-x64/copilot。启动器package.json版本1.0.110与实际CLI/ACP agent报告1.0.114分别记录，不混写、不推测其更新过程。实际模型由config_option_update报告claude-sonnet-5.5，网页详情一致。
+
+复用用户现有官方登录，无login/logout、无token提取或复制、无Magpie Copilot provider、无另开模型API。子进程只传基础环境白名单，排除所有token和COPILOT_PROVIDER*/COPILOT_PROVIDERS_CONFIG；默认providers.json仅检查不存在，未读取内容。此为官方默认登录与非BYOK配置路径证据；具体付费套餐名称、账单后台归属未查询，不能把一次回复或token用量当作套餐证明。没有改变现有计费设置。
+
+已只读核对CLI advertised的usage/session/model命令名称，未执行它们、未新增模型/权限/计费操作。work的判断不借用先前Mac的AI Credits输出。
+
+证据：[真实协议](evidence/work-official-probe.json)、[身份与安装审计](evidence/work-runtime-audit.json)、[传输哈希](evidence/work-bundle-transfer.json)。
+
+## 真实网页结果
+
+| 项目 | 实际结果与边界 |
 |---|---|
-| 流式回复 | agent_message_chunk 4次，页面显示 WEB_ACP_OK |
-| 网页拒绝 | 原始 reject_once，denied.txt不存在，工具failed，无替代工具执行 |
-| 网页允许 | 原始 allow_once，allowed.txt实际为 ACP_ALLOW_TEST 加末尾换行（15bytes），工具completed |
-| 超时与取消 | 一次审批expired；另一审批主动cancelled，旧ID拒绝，取消目标文件不存在 |
-| 审批隔离 | 错误ACP session ID被拒绝且原请求保持待批；NAS还用两个真正页面会话、相同toolCallId双向误投验证，均拒绝 |
-| 刷新不重跑 | 同ACP session；prompt/tool/event计数和文件mtime不变；之后收到 REFRESH_CONTINUED |
+| 官方ACP initialize/new/prompt | Copilot1.0.114；SDK2.8.0；回复WORK_ACP_OK，2个chunk，end_turn，无错误 |
+| 原生DSH网页流式 | 0.1.1实际安装；回复WORK_WEB_ACP_OK，2个chunk；页面模型与协议一致 |
+| 网页拒绝 | 原始reject_once；denied.txt不存在；tool_call_update failed |
+| 网页允许一次 | 原始allow_once；allowed.txt精确为ALLOWED_ACP，11bytes、无末尾换行；工具completed |
+| 错误会话审批 | 错误ACP ID被拒绝，原request保持pending，没有误执行 |
+| 取消与失效审批 | 网页取消待批任务，stopReason=cancelled、pending=0；旧request拒绝；pending.txt不存在 |
+| 刷新不重跑 | plugin/ACP IDs不变，seq43→43，prompts4→4、tools3→3、chunks11→11；文件内容/size/mtime相同 |
+| 刷新后续问 | 同ACP session实际返回REFRESH_CONTINUED、end_turn；截图11取早；截图12已补齐稳定DOM可见性，回放未新增prompt或写入 |
+| 清理与断开 | 验收后主动close；独立journal确认3个测试会话均disconnected。最终回放服务器亦已停止，独立复查3208无监听、任务Copilot进程为零 |
 
-原始证据：[Mac实际验收](evidence/mac-real-acceptance.json)、[网页独立摘要](evidence/mac-mac-web-acceptance.json)、[Host日志投影](evidence/mac-host-journal-summary.json)、[刷新前](evidence/mac-refresh-before.json)、[刷新后](evidence/mac-refresh-after.json)。日志投影不包含thought、token或协议_meta。
+网页会话plugin ID：2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5；ACP ID：7e84f089-83b9-4632-9b19-6b2d8dd8cb69。测试路径只在任务copilot-workspaces内。
 
-## 0.1.1 补丁与复验
+证据：[网页原始JSON](evidence/work-web-acceptance.json)、[Host日志与实际文件交叉核对](evidence/work-host-journal-summary.json)、[截图哈希清单](evidence/work-screenshot-manifest.json)。原始日志投影读取137081bytes、未截断；允许文件独立hash为01e7037598ccc950c394967581aa6932cc929dd25f4797242b8f26f14eb9c23c，与ALLOWED_ACP一致。
 
-修复真实发现的两项问题：模型配置通知未更新显示/归档；session/new响应前的通知丢失。通知缓冲有上限，仅接纳匹配正式ACP session ID的事件；不会放宽审批、取消或归档执行限制。13项stdio协议回归通过，NAS实际安装包的DSH页面11项mock检查通过，独立只读审查未发现补丁新增确证问题。
+### 截图
 
-最终0.1.1官方Mac浏览器复验以 [最终结果](evidence/mac-final-0.1.1.json) 为准：该检查在NAS独占的Mac子目录/独立profile运行，不与旧远端验证器竞争写入，直接加载安装包而非源码临时改动。
+- [真实网页回复与模型详情](evidence/work-web-03-stream-work-web-acp-ok.png)
+- [网页拒绝待批](evidence/work-web-04-permission-deny-pending.png)
+- [允许一次按钮与实际写入内容](evidence/work-web-06-permission-allow-pending.png)
+- [允许后的工具完成](evidence/work-web-07-permission-allowed-result.png)
+- [取消后的页面](evidence/work-web-09-after-cancel.png)
+- [刷新后的同一会话](evidence/work-web-10-after-refresh.png)
+- [最终回复实际可见：只读归档回放](evidence/work-web-12-final-continued-visible.png)
 
-## 认证、订阅路径与计费边界
+### 真实失败与修正
 
-只用官方CLI现有认证，未登录其它账号、未提取Magpie/编辑器token、未注入BYOK或另开模型API。Host按白名单传入基础环境，排除所有COPILOT_PROVIDER_*、COPILOT_PROVIDERS_CONFIG和token变量；无provider配置参数，默认 ~/.copilot/providers.json 仅检查不存在，未读取凭据内容。官方 /usage 实际报告AI Credits，CLI自身处理 /session info；这些只读查询未触发模型turn。
+第一次测试提示强制使用apply_patch；当前Claude模型实际提供create，没有apply_patch，因此没有请求工具审批、没有写文件。测试脚本又读取了不存在的pending对象而失败。这是已记录的验证脚本/提示错误，不是一次拒绝测试通过。远端仅调整测试提示为实际create工具后重新完成流程，未改产品源码。旧失败未冒充成功；Host日志仍保留模型明确说明没有该工具的原始回复。
 
-已核对的配置与已成功的官方回复支持官方默认认证路径，未注入BYOK，未发现默认providers配置。具体付费套餐名称/账单来源未独立查询；不能把排除BYOK配置与AI Credits输出写成账户付费套餐的直接证明，也不把usage token上下文统计当作费用。没有修改既有计费设置。来源及路径检查见 [最终运行证据](evidence/mac-final-runtime.json) 与 [官方核查说明](evidence/official-verification-notes.md)。NAS本地缺认证不影响已成功的Mac官方验收。
+## 协议与边界回归
 
-## 会话恢复语义
+13项真实stdio模拟协议测试、NAS实际安装包网页11项mock检查通过；含并发create上限、两次取消看门狗、startup关闭竞态、权限TTL/取消失效、跨session/turn审批，以及两个页面会话复用相同toolCallId的双向误投拒绝。0.1.1新增模型配置更新和早到通知回归，先复现失败后修复，独立只读审查未发现新增确证问题。
 
-浏览器刷新重接存活Host/CLI会话，重放本插件有序显示记录，不重发prompt、不重复工具。官方CLI另一次独立session/load试验确实成功；**本插件未实现Host重启后的session/load**，重启后只读归档，不能继续prompt。capability/load试验与插件功能严格分开。
+模拟证据：[协议回归](evidence/protocol-tests-0.1.1.json)、[安装网页回归](evidence/browser-e2e.json)。不得把这些模拟回复称为官方Copilot回复；上面的work证据是独立官方实测。
 
-## 安装产物与运行
+## 刷新与Host重启语义
 
-- 已实测的产品包：[dsh-copilot-acp-0.1.1.tgz](dsh-copilot-acp-0.1.1.tgz)，SHA256 `fb49ae72e52d3956bd3908bf4c43ec1113b39a053613d4b510a3a9bf63408fd8`，12001bytes。最终报告/证据是包外交付，README历史快照不替代本报告最新结果。
-- Mac根：`/Users/xbugs/projects/dsh-copilot-acp-validation/.runtime/nas-final`；profile `copilot-acp-final`；Mac浏览器 `http://127.0.0.1:3199/`。默认仍需本实例DSH鉴权，不在报告中给bootstrap token。
-- 最终实例由本任务临时GUI用户启动项 `gui/501/site.xbugs.dsh-copilot-acp-final` 管理，最新PID71825；plist只在本任务private目录，未安装到用户开机加载目录，无KeepAlive。停止该实例：`launchctl bootout gui/501/site.xbugs.dsh-copilot-acp-final`。旧SSH运行job与旧隧道已因网络超时结束，不作为当前运行证据。复验临时隧道在取证后停止；恢复浏览器访问时新建受管loopback tunnel，不修改任何生产服务。
-- NAS本地生产GUI未修改；不裸露ACP TCP，没有改变NAS或Mac现有DSH服务/profile。旧验证目录3198实例与该最终目录分开，不是生产服务。
+浏览器刷新重接仍存活的Host/CLI会话，只重放显示记录，不重发prompt或工具。官方CLI的loadSession能力已声明，之前Mac独立CLI session/load试验成功；**本插件没有实现Host重启后的恢复执行**，重启后只有只读归档，不能继续prompt。不得把CLI capability或重新提交历史当成插件resume。
 
-## 产物树
+## 运行与安全范围
+
+- work专用根：/home/zzl/projects/dsh-copilot-acp-validation；DSH_HOME为根内.dsh-home，实际profile为copilotacp，安装bundle0.1.1。
+- 实测地址：http://127.0.0.1:3208/，只在work loopback。浏览器走该独立DSH实例鉴权，报告不含bootstrap token；ACP没有裸TCP端口。
+- 原work会话托管的主验收job为bash-70791070cbd3423b；最终只读回放job为bash-9b660793f3f449c0，PID3040511，12:42:33启动、12:43:27（Asia/Shanghai）经job_kill停止。另一次Preview Notice回放job为bash-0b2c028930e34d98，也已停止。当前没有活跃测试服务，不再把这些历史job/PID作为可操作目标。精确记录在work-web-acceptance.json的runtime和REPORT-WORK.md第2.9节。
+- 不修改生产GUI、共享DSH runtime、用户现有profile或全局CLI。NAS唯一产品writer；work唯一写验证文件，NAS只写指定nas-transfer收件箱并只读取证。未复用用户其它项目会话。
+- 取证投影不导出thought正文/_meta/凭据。产品原始显示journal保留CLI更新，可能包含思考更新和工具参数；mode600，无分页/自动配额清理。本原型的cwd限制与逐次审批不是OS沙箱。
+
+## 产物树与复现入口
 
 ```text
-package.json / package-lock.json / LICENSE
-cordis.patch.yml / examples/isolated.patch.yml
 src/{manager.mjs,host.mjs,client.js,client.css}
 dist/client.js
+cordis.patch.yml / examples/isolated.patch.yml
+package.json / package-lock.json / LICENSE
 test/{mock-agent.mjs,manager.test.mjs}
-scripts/                 构建、协议、浏览器及任务专用Mac取证工具
-evidence/                原始JSON、校验记录和真实/模拟截图，明确分开
+scripts/                 构建、协议、网页及专用取证工具
+evidence/work-*.json     官方真实验证、独立审计及哈希
+evidence/work-web-*.png  已取回的真实网页截图
+evidence/REPORT-WORK.md  远端阶段/最终报告
 README.md / REPORT.md / FINAL-REPORT.md / PRODUCT.md / DESIGN.md
-dsh-copilot-acp-0.1.1.tgz 安装产物，不入Git
+dsh-copilot-acp-0.1.1.tgz 已实测安装包，包外提供最终证据
 ```
 
-本轮只新增/变更：README.md、REPORT.md、FINAL-REPORT.md；scripts/browser-mac-final.mjs、mac-final-info.mjs、mac-status.mjs、setup-mac-final.mjs、compare-mac-context.mjs、mac-final-launchd.mjs、mac-keychain-status.mjs；evidence/mac-final-0.1.1.json、mac-final-failure.png、mac-final-runtime.json、mac-keychain-status.json、mac-host-journal-summary.json。产品实现仍为已提交317322c，无安装包内修改。
 
-详细历史、修复、各提交和校验见 [REPORT.md](REPORT.md)。架构 [PlantUML](evidence/architecture.md) 已由指定NAS校验脚本通过。
 
-## 适用限制
+源码构建/协议回归：npm ci --ignore-scripts；npm run build；npm test。官方模型验证需要当前用户正常的官方CLI登录。隔离DSH安装步骤参见README，work完整验收脚本由原验证器保存在任务probe目录；本报告不要求重跑已成功模型调用。
 
-这是单用户owner的最小原型；测试仅在专用目录，不代表OS沙箱。日志包含用户提示/回复/权限参数，mode600，但没有长会话分页/配额清理。未验屏幕阅读器、深色主题与多人规模。未新增DSH工具/记忆桥、模型选择器或重启恢复；保持原生鉴权，逐次审批，无自动全部允许。
+详细历史、精确各提交、失败边界与旧Mac证据见 [REPORT.md](REPORT.md)。架构 [PlantUML](evidence/architecture.md) 已通过指定NAS校验工具；本轮只切换验证环境，产品架构没有变更。
+
+尚未覆盖多人规模、屏幕阅读器、深色主题和长会话清理；没有实现重启恢复或DSH工具/记忆桥。具体账户套餐不在此次只读取证范围。

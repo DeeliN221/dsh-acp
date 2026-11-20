@@ -1,0 +1,22 @@
+{
+  "verifiedAt": "2026-11-20T05:22:19.539Z",
+  "passed": true,
+  "checks": [
+    "exact validated bundle bytes/hash and installed version",
+    "real official SDK initialize/new/prompt and stream",
+    "official authenticated CLI route with no BYOK env/config; exact account plan not audited",
+    "actual DSH page receives streamed reply and consistent model",
+    "actual Web reject and allow once verified by file result",
+    "wrong-session and stale approval rejection plus pending cancellation",
+    "exact refresh invariants and same-session continuation",
+    "independent full Host journal and actual file effects match browser evidence",
+    "screenshot hashes and stable final DOM replay without new execution",
+    "isolated instance stopped and no task Copilot process remains"
+  ],
+  "packageVersion": "0.1.1",
+  "packageSha256": "fb49ae72e52d3956bd3908bf4c43ec1113b39a053613d4b510a3a9bf63408fd8",
+  "workOfficialAgentVersion": "1.0.114",
+  "model": "claude-sonnet-5.5",
+  "scope": "native DSH plugin panel; production deployment and Host restart resume not implemented",
+  "accountPlanNameAudited": false
+}

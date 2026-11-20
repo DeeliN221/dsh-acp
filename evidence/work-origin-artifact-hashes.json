@@ -1,0 +1,17 @@
+[
+  {
+    "path": "/home/zzl/projects/dsh-copilot-acp-validation/evidence/work-official-probe.json",
+    "bytes": 24018,
+    "sha256": "1af1c135b81798bf254c577348fb1d67734f3d72408804159fd3ecbb2472d288"
+  },
+  {
+    "path": "/home/zzl/projects/dsh-copilot-acp-validation/evidence/work-web-acceptance.json",
+    "bytes": 25500,
+    "sha256": "4250809f5c2a465e14e37f0f3d9209917ed19ae24610314a50b8f9866d818a5d"
+  },
+  {
+    "path": "/home/zzl/projects/dsh-copilot-acp-validation/REPORT-WORK.md",
+    "bytes": 11446,
+    "sha256": "1a03a39e8f0b311c467a924beacb6916c15e819354215a21307c5186bd8dd7ba"
+  }
+]

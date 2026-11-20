@@ -4,6 +4,8 @@
 
 ## 最新验收摘要（以本节和最新实际产物为准）
 
+**最终：work WSL上安装的原0.1.1包已完成真实官方协议及原生DSH网页验收。** NAS独立核对完整journal投影、实际denied/allowed/pending文件、12张已取回截图、最终DOM回放及运行清理。delivery-verification.json全部检查通过；3208无监听，任务Copilot进程为零。精确范围/局限、产物树、URL/stop及官方登录非BYOK证据见FINAL-REPORT.md。以下各段是过程记录，旧的未完成/解锁要求不代表最终状态。
+
 用户新反馈指定work WSL有已登录Copilot，已切换优先验证环境。2026-11-20本轮工具list确认work online且允许根/home/zzl/projects，创建专用session-eb4d632d-5173-50ed-849a-a7218b4e72a2并派发初始探测已accepted。已向专用nas-transfer收件目录可靠传输原0.1.1包，远端实际12001bytes及SHA256 fb49ae72e52d3956bd3908bf4c43ec1113b39a053613d4b510a3a9bf63408fd8一致；远端验证器只读收件箱，其它验证文件由其唯一写。旧Mac钥匙串条件不再作为全任务前置条件，不要求NAS/Mac重新登录。work官方新会话/网页结果以本轮实际证据为准，尚未提前声称通过。
 
 0.1.1最后复验遇到已核实的Mac钥匙串锁定：Security.framework只读状态API返回unlocked=false，未读取任何凭据项目。SSH与GUI用户上下文的新CLI均要求Authentication required；已保留失败JSON/截图。旧0.1.0官方网页成功证据仍有效，但不能宣称最新包官方复验通过。需要本机正常解锁login钥匙串后继续，不请求密码、不能自动绕过macOS。最终可审阅交付见FINAL-REPORT.md；目标保持active。
@@ -185,6 +187,20 @@ NAS测试隧道曾被现有SSH multiplex接管；已仅cancel该任务localforwa
 已派发真正原生DSH面板的stream、model详情、allow/reject实际文件、待批错误ACP ID/取消/stale审批、精确刷新不重放和续问；只有专用DSH_HOME/profile/loopback优先3208，须托管job并记录URL/stop。远端完成/失败自动回报，无需用户重复追问。NAS可用只读read-work-artifacts.mjs核对专用报告JSON和截图文件清单，禁止读取startup鉴权日志或凭据。随后实际取回work-official-probe.json和REPORT-WORK.md：official agentInfo Copilot1.0.114，sessionId40f689da-3953-4020-9026-e1fb52abf8e8，模型claude-sonnet-5.5，2个agent_message_chunk分别WORK_ACP_和OK，stopReason=end_turn，errors为空、finished=true，无工具权限请求。此为真实模型成功，不再存在旧Mac认证前置条件。0.1.1真正DSH网页全流程与订阅来源核查仍待远端后续实际证据。第9轮追加独立运行身份核对：任务profile实际路径为/home/zzl/projects/dsh-copilot-acp-validation/.dsh-home/profiles/copilotacp，已安装bundle实际版本0.1.1；运行中的Copilot native进程3028899，其exe指向官方@github/copilot-linux-x64/copilot，cwd在本任务copilot-workspaces/116bd3bb-6238-4e81-8595-072d2618a6a4。CLI入口解析到官方@github/copilot/npm-loader.js；启动器package.json版本1.0.110与实际ACP agent1.0.114分别记录，不混写、不自行推断更新过程。默认providers.json只查不存在，未读取凭据；工作区Host日志的独立交叉读取一次超时，没有重放写入或据此判定验收失败。证据work-runtime-audit.json。
 
 第8轮只读核对原会话推进到seq494：RPC路径确认，Playwright缺失4个Chromium库已下载解包到任务.runtime/syslibs而非系统安装，原生DSH页面、Preview Notice与Copilot入口已实际打开；仅据此确认浏览器阶段已启动，不计为stream/permission/cancel/refresh通过。
+
+### Checkpoint 11：work真实0.1.1验收与最终独立核对完成
+
+真实网页最终session为plugin2b4777f8-5ddb-47b7-83f5-8b72ce17a4d5 / ACP7e84f089-83b9-4632-9b19-6b2d8dd8cb69，模型claude-sonnet-5.5。实际WORK_WEB_ACP_OK为2chunk；网页reject使denied不存在，allow_once使allowed精确ALLOWED_ACP（11bytes，无换行），错误ACP ID仍保持原pending，网页cancel使pending.txt不存在且旧ID拒绝。刷新seq43→43、prompts4→4、tools3→3、chunks11→11、文件mtime/size/content全不变，同ACP session回复REFRESH_CONTINUED。NAS独立读取137081bytes完整未截断Host journal，核对以上选项、实际文件与hash。未把原始思考正文/_meta带入投影。
+
+第一轮失败确认为测试提示强制apply_patch，而该模型明确只有create；脚本又直接读不存在pending.toolCall。验证器只改自有测试脚本提示，不改包源码，重新用真实create完成。旧失败仍在Host历史。截图11早于回复渲染完成，NAS实看后要求补拍；原会话仅重启隔离实例只读回放同一archive，未重发prompt/写入，截图12实际显示Copilot REFRESH_CONTINUED与end_turn。已取回12张带SHA256的截图及replay-final-visible.json并实看关键图。
+
+官方来源：既有CLI登录、官方@github/copilot入口/native、copilot-login，provider/token环境未转发，两个默认providers.json路径仅exists=false，独立DSH profile没有模型provider。只读核对86条advertised命令含usage/session/model，未执行这些命令，不复制Mac用量为work证据。具体付费套餐/账单后台未审计，但非BYOK配置路径已核实，账号/计费无改动。
+
+实际URL http://127.0.0.1:3208/；主验收托管job bash-70791070cbd3423b，Preview回放bash-0b2c028930e34d98，最终回放bash-9b660793f3f449c0/PID3040511（12:42:33至12:43:27 Asia/Shanghai）均经job_kill停止。NAS04:51:48Z独立审计3208已释放、taskCopilotProcesses=[]。不是生产DSH重启/替换；只停止本任务隔离实例。
+
+最终证据校验脚本verify-work-delivery.mjs对原包hash/字节、实际安装0.1.1、真实SDK和网页回复、错误/失效审批、精确刷新字段、独立文件效果、所有截图hash、稳定DOM不新增操作和清理状态逐项断言通过。产品实现未继续改动，无需重复已通过13协议/11mock回归或真实模型回合。工作源owner始终NAS。
+
+协调元数据收尾：已用最终已接受的回放执行绑定copilot-acp-work-validation-011，reconcile确认result=succeeded、sessionRunning=false、quiescent=true；reviewArtifacts锁定设备端三个原始文件SHA256。当前task-center端口accept返回“Trusted remote artifact verifier is not part of the task-center port”，未假报协调器accepted；releaseWrites也未成功，声明仍保留。此为辅助登记器接口能力限制，已记录，不改共享插件、不绕过校验；产品产物仍由NAS交付一致性脚本实际验证通过。
 
 ## 来源
 

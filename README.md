@@ -4,11 +4,11 @@ DSH Web **插件面板**，Host 启动官方 `copilot --acp --stdio`。这不是
 
 ## 状态
 
-最新可审阅结论见 [FINAL-REPORT.md](FINAL-REPORT.md)。按用户最新返工要求，优先切换到work WSL现有官方Copilot登录；专用会话及0.1.1完整安装包已就绪，真实协议/网页验收进行中。NAS与Mac认证问题仅保留为历史证据，不要求用户在它们上重新登录。
+最新验收结论见 [FINAL-REPORT.md](FINAL-REPORT.md)。0.1.1已在work WSL现有官方Copilot登录下完成真实协议及DSH原生网页验收：流式回复、逐次拒绝/允许实际文件写入、取消/stale/错误会话审批、刷新不重复执行及同会话续问。NAS已独立交叉核对JSON、Host日志、文件、截图；测试实例已停止。NAS/Mac认证情况只保留为历史记录，不要求重新登录。
 
 已在Mac隔离官方CLI 1.0.114上完成initialize/session/new、真实SDK回复及真正DSH插件网页的流式回复、逐次拒绝/允许文件写入、取消、旧审批拒绝、刷新不重发和同会话续问。NAS本地官方CLI仍缺认证，不能据此推断Mac也需登录。
 
-官方网页完整流程首先验于0.1.0；0.1.1修复实际模型元数据不更新及早期通知丢失，13项协议测试与NAS安装网页11项mock检查已过，Mac最终修正版复验与非BYOK来源核查按REPORT.md最新摘要判断，不能用旧包截图冒充新包已验。模型实际config_option_update报告gpt-5.6-luna，初始session/new曾报告claude-sonnet-5.5。
+官方网页完整流程首先验于0.1.0；0.1.1修复实际模型元数据不更新及早期通知丢失，13项协议测试与NAS安装网页11项mock检查已过，work已用原0.1.1包实测完整流程并核对官方非BYOK配置路径，证据与旧Mac0.1.0截图分别保留。模型实际config_option_update报告gpt-5.6-luna，初始session/new曾报告claude-sonnet-5.5。
 
 真实官方证据见evidence/mac-real-acceptance.json、mac-host-journal-summary.json及mac-web-*.png；synthetic证据单独存于browser-e2e.json。不将mock回复当作Copilot回复、不更改现有计费设置。
 
