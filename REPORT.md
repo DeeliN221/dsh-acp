@@ -94,6 +94,19 @@ dsh-copilot-acp-0.1.0.tgz   (可安装产物，不入Git)
 
 已加载 modern-web-guidance（accessibility）与 impeccable。使用原生label/button、可见focus、36/44px交互尺寸，应用规则“Do size interactive elements to have a target of at least 24x24 CSS pixels”；动态状态用status、错误alert，避免逐token播报。impeccable launcher下载失败，已明确披露并直接检查既有DSH UI、源代码和真实截图，不声称引擎审查完成。
 
+## 返工 Checkpoint 4：主管要求的增量核验（2026-11-20）
+
+本次返工续接同一源码owner和原仓库，不重建实现任务；基线提交40e2d35。已只读读取主管验收文件 /data/workspace/state/copilot-acp-supervisor-20261120/ACCEPTANCE.md。该文件记录的是早期中途状态，不能覆盖后来已落盘的实际安装与网页证据。
+
+1. NAS 已有本任务隔离官方CLI，不是“缺可执行文件停工”。本轮再次实际运行--version及initialize/session/new，版本仍1.0.114、initialize成功、newSession返回Authentication required；未登录/读凭据/请求模型。probe脚本改为运行官方--version解析实际版本，避免硬编码证据。网络探测另存evidence/rework-nas-environment.json：最终github.com/api.github.com均200、api.githubcopilot.com根404；一次早期github.com探测10秒超时，复核恢复。另实测原生RPC无认证请求401、不可信Origin请求403；不把网络根状态当作认证成功。
+2. 原Mac专用bootstrap会话cf4dc668收到隔离安装追加请求remote-c8547533136fe2b93644c56bfe1e2931ac2af2e7，但history seq91-93显示在任何工具前blocked，agentAvailable=true/running=false、inbox已消费。核对原记录后才在现有专用目录创建验证续接会话0969b8a2-c09f-5215-85fc-f44bb3d3b8c0，派发remote-d20930e6490e5df7c836d0266aaef801ea5c6689；唯一写范围仍该Mac验证目录，没有重复源码实现。结果待原历史/产物核对。
+3. 原浏览器脚本补上主管要求的可核对断言：刷新前后prompt计数4→4、tool事件2→2、seq26→26、全部消息DOM内容一致、实际文件mtime/size不变；pending审批刷新仍同一requestId、不产生approve或prompt；取消后旧审批继续拒绝。
+4. 新增真正网页创建第二会话的跨会话检查：fixture故意复用同一toolCallId，两个会话均有pending；双向误投原始allow_once选项都被Host拒绝，双方pending保持原样、第二会话未产生目标文件。之后从网页拒绝本会话并取消另一会话，完整流程通过。
+5. 此轮npm test 11项通过，强化后的真实DSH/模拟agent浏览器检查10项通过、无pageerror。早期新增DOM一致性断言因在Host idle而浏览器还未消费最后一批事件时截图失败，补同步后全部通过；没有删除断言。正式结果见evidence/browser-e2e.json。产品源码/安装包未改变；本轮只增加测试及取证能力。
+6. 原隔离官方job bash-320ed1ff42d744ee已停止以运行补验；当前最终官方模式job为bash-ca2c7f7f144b4dc3，地址仍http://127.0.0.1:3188/。停止使用job_kill同ID；不得据早期jobID停止其它任务。
+
+官方模型、订阅非BYOK、真实工具审批仍未验收，不因mock测试通过而标完成。Mac结果与最终返工提交在后续checkpoint补充。
+
 ## 来源
 
 - https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server （2026-11-20 工具实际获取）

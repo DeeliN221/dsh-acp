@@ -1,0 +1,40 @@
+{
+  "followUp": "follow-up-1b69cf739c12839cda73e4bfc2e91ecabc390927",
+  "acceptanceSource": "/data/workspace/state/copilot-acp-supervisor-20261120/ACCEPTANCE.md",
+  "baseCommit": "40e2d35c5846f07eb2b607ab60125995b5db008c",
+  "nasOfficial": {
+    "at": "2026-11-20T01:39:59.842Z",
+    "cliPath": "/data/workspace/projects/dsh-copilot-acp/.runtime/copilot-cli/node_modules/.bin/copilot",
+    "cliVersion": "1.0.114",
+    "initializeSucceeded": true,
+    "sessionNewSucceeded": false,
+    "error": "Authentication required",
+    "subscription": "not verified"
+  },
+  "browser": {
+    "at": "2026-11-20T01:36:32.984Z",
+    "passed": true,
+    "backend": "SYNTHETIC stdio ACP fixture; NOT official model acceptance",
+    "refreshNoReexecution": {
+      "sessionUnchanged": true,
+      "promptsBefore": 4,
+      "promptsAfter": 4,
+      "toolEventsBefore": 2,
+      "toolEventsAfter": 2,
+      "seqBefore": 26,
+      "seqAfter": 26,
+      "displayUnchanged": true,
+      "fileUnchanged": true
+    },
+    "crossSessionIsolation": {
+      "firstId": "869f113a-c213-478a-b40c-6bb1d16fb3be",
+      "secondId": "b1e4334c-cc4f-45e4-b2a7-cee45533bd8a",
+      "sharedToolCallId": "shared-fixture-tool-call-id",
+      "misroutedApprovalsRejected": 2,
+      "pendingRequestsUnchanged": true
+    },
+    "cancelledPermissionRejected": true,
+    "pendingRefreshRetained": true
+  },
+  "fullOfficialAcceptance": "not complete; real model/subscription/tools await official user authorization"
+}

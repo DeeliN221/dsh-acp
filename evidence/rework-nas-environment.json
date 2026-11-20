@@ -1,0 +1,39 @@
+{
+  "at": "2026-11-20T01:43:35.984Z",
+  "rpcTrust": [
+    {
+      "origin": "none",
+      "authenticated": false,
+      "status": 401
+    },
+    {
+      "origin": "https://untrusted.invalid",
+      "authenticated": false,
+      "status": 403
+    }
+  ],
+  "binary": "/data/workspace/projects/dsh-copilot-acp/.runtime/copilot-cli/node_modules/.bin/copilot",
+  "realPath": "/data/workspace/projects/dsh-copilot-acp/.runtime/copilot-cli/node_modules/@github/copilot/npm-loader.js",
+  "packageName": "@github/copilot",
+  "packageVersion": "1.0.114",
+  "versionOutput": "GitHub Copilot CLI 1.0.114.\nRun 'copilot update' to check for updates.",
+  "network": [
+    {
+      "url": "https://github.com",
+      "status": 200,
+      "authenticated": false
+    },
+    {
+      "url": "https://api.github.com",
+      "status": 200,
+      "authenticated": false
+    },
+    {
+      "url": "https://api.githubcopilot.com",
+      "status": 404,
+      "authenticated": false
+    }
+  ],
+  "authentication": "See separately rerun official-probe.json: official session/new requires authentication; no login attempted",
+  "installation": "Existing task-local official @github/copilot package, no global replacement"
+}

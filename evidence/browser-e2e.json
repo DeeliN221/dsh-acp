@@ -1,5 +1,5 @@
 {
-  "at": "2026-11-20T00:46:26.436Z",
+  "at": "2026-11-20T01:36:32.984Z",
   "url": "http://127.0.0.1:3188/",
   "backend": "SYNTHETIC stdio ACP fixture; NOT official model acceptance",
   "checks": [
@@ -7,15 +7,35 @@
     "web reject_once -> no actual file",
     "web allow_once -> actual allowed.txt matches expected content",
     "web cancel -> cancelled response -> same idle session",
-    "page refresh -> same Host active ACP session and replayed display history",
+    "page refresh -> same Host ACP session; identical prompt/tool counts, seq, display, file mtime/size",
     "post-refresh follow-up accepted by same ACP session",
+    "pending permission refresh keeps original request and neither approves nor resends",
     "pending web permission cancelled -> stale approval rejected",
+    "two page-created sessions with identical toolCallId reject cross-session approval in both directions",
     "browser transport disconnect/reconnect retains Host session and clears recovered error"
   ],
   "errors": [],
-  "pluginSessionId": "54fec7d7-cf17-4f4c-8f44-e7fec295f968",
-  "acpSessionId": "ab63d93b-027c-4fd1-b403-08226f7e027e",
-  "cwd": "/data/workspace/projects/dsh-copilot-acp/.runtime/mock-workspaces/54fec7d7-cf17-4f4c-8f44-e7fec295f968",
+  "pluginSessionId": "869f113a-c213-478a-b40c-6bb1d16fb3be",
+  "acpSessionId": "276f9b5c-7449-4e3e-9a9a-e9bfa74aa3ec",
+  "cwd": "/data/workspace/projects/dsh-copilot-acp/.runtime/mock-workspaces/869f113a-c213-478a-b40c-6bb1d16fb3be",
+  "refreshNoReexecution": {
+    "sessionUnchanged": true,
+    "promptsBefore": 4,
+    "promptsAfter": 4,
+    "toolEventsBefore": 2,
+    "toolEventsAfter": 2,
+    "seqBefore": 26,
+    "seqAfter": 26,
+    "displayUnchanged": true,
+    "fileUnchanged": true
+  },
+  "crossSessionIsolation": {
+    "firstId": "869f113a-c213-478a-b40c-6bb1d16fb3be",
+    "secondId": "b1e4334c-cc4f-45e4-b2a7-cee45533bd8a",
+    "sharedToolCallId": "shared-fixture-tool-call-id",
+    "misroutedApprovalsRejected": 2,
+    "pendingRequestsUnchanged": true
+  },
   "mobileButtons": [
     {
       "label": "New session",

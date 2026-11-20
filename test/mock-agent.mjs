@@ -14,7 +14,7 @@ const app=agent().onRequest('initialize',()=>({protocolVersion:PROTOCOL_VERSION,
  if(text==='exit'){process.exit(9);}
  if(text==='wait'||text==='ignore-cancel'){return await new Promise(resolve=>{s.cancel=text==='wait'?()=>resolve({stopReason:'cancelled'}):()=>{};});}
  if(text==='permission'){
-  const toolCall={toolCallId:randomUUID(),title:'Create allowed.txt in synthetic workspace',kind:'edit',status:'pending',rawInput:{path:join(s.cwd,'allowed.txt')}};
+  const toolCall={toolCallId:'shared-fixture-tool-call-id',title:'Create allowed.txt in synthetic workspace',kind:'edit',status:'pending',rawInput:{path:join(s.cwd,'allowed.txt')}};
   await update({sessionUpdate:'tool_call',...toolCall});
   const answer=await client.request('session/request_permission',{sessionId:params.sessionId,toolCall,options:[{optionId:'yes',kind:'allow_once',name:'Allow once'},{optionId:'no',kind:'reject_once',name:'Reject once'},{optionId:'forever',kind:'allow_always',name:'Always allow'}]});
   const allowed=answer.outcome.outcome==='selected'&&answer.outcome.optionId==='yes';

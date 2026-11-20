@@ -1,5 +1,5 @@
 import {chromium} from '../.runtime/browser/node_modules/playwright/index.mjs';
-import {readFile,writeFile,mkdir,access} from 'node:fs/promises';
+import {readFile,writeFile,mkdir,access,stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
 const browser=await chromium.launch({headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
@@ -32,13 +32,36 @@ try{
  await page.getByRole('button',{name:'拒绝本次',exact:true}).click();await page.getByRole('button',{name:'拒绝本次',exact:true}).waitFor({state:'hidden'});await idle();await assert.rejects(access(join(s.cwd,'allowed.txt')));evidence.checks.push('web reject_once -> no actual file');
  await send('permission');await page.getByRole('button',{name:'允许本次',exact:true}).click();await page.getByRole('button',{name:'允许本次',exact:true}).waitFor({state:'hidden'});await idle();assert.equal(await readFile(join(s.cwd,'allowed.txt'),'utf8'),'approved through ACP');evidence.checks.push('web allow_once -> actual allowed.txt matches expected content');
  await send('wait');await page.getByRole('button',{name:'取消任务',exact:true}).click();await idle();evidence.checks.push('web cancel -> cancelled response -> same idle session');
+ await page.waitForTimeout(700);
+ const beforeRefresh=await snapshot();
+ const beforeDisplay=await page.locator('.acp-entry').allTextContents();
+ const fileBefore=await stat(join(s.cwd,'allowed.txt'));
  await page.reload();await page.keyboard.press('Escape');await page.getByRole('button',{name:'Copilot',exact:true}).click();await page.getByText('Synthetic response',{exact:true}).first().waitFor();
  await page.waitForTimeout(800);await page.keyboard.press('Escape');
- s=await snapshot();assert.equal(s.acpSessionId,evidence.acpSessionId);evidence.checks.push('page refresh -> same Host active ACP session and replayed display history');
+ s=await snapshot();assert.equal(s.acpSessionId,evidence.acpSessionId);
+ const countType=(snapshot,type)=>snapshot.events.filter(e=>e.type===type).length;
+ const refreshEvidence={sessionUnchanged:s.acpSessionId===beforeRefresh.acpSessionId,promptsBefore:countType(beforeRefresh,'user_message'),promptsAfter:countType(s,'user_message'),toolEventsBefore:beforeRefresh.events.filter(e=>e.type==='session_update'&&e.data.sessionUpdate==='tool_call').length,toolEventsAfter:s.events.filter(e=>e.type==='session_update'&&e.data.sessionUpdate==='tool_call').length,seqBefore:beforeRefresh.seq,seqAfter:s.seq,displayUnchanged:JSON.stringify(beforeDisplay)===JSON.stringify(await page.locator('.acp-entry').allTextContents())};
+ assert.equal(refreshEvidence.promptsBefore,refreshEvidence.promptsAfter);assert.equal(refreshEvidence.toolEventsBefore,refreshEvidence.toolEventsAfter);assert.equal(refreshEvidence.seqBefore,refreshEvidence.seqAfter);assert(refreshEvidence.displayUnchanged);
+ const fileAfter=await stat(join(s.cwd,'allowed.txt'));assert.equal(fileBefore.mtimeMs,fileAfter.mtimeMs);assert.equal(fileBefore.size,fileAfter.size);refreshEvidence.fileUnchanged=true;evidence.refreshNoReexecution=refreshEvidence;
+ evidence.checks.push('page refresh -> same Host ACP session; identical prompt/tool counts, seq, display, file mtime/size');
  await send('hello');await idle();evidence.checks.push('post-refresh follow-up accepted by same ACP session');
  await send('permission');await page.getByRole('button',{name:'拒绝本次',exact:true}).waitFor();s=await snapshot();const p=s.pending[0];
+ const pendingBefore=s;await page.reload();await page.keyboard.press('Escape');await page.getByRole('button',{name:'Copilot',exact:true}).click();await page.getByRole('button',{name:'拒绝本次',exact:true}).waitFor();await page.waitForTimeout(800);await page.keyboard.press('Escape');
+ s=await snapshot();assert.equal(s.pending[0].requestId,p.requestId);assert.equal(s.events.filter(e=>e.type==='user_message').length,pendingBefore.events.filter(e=>e.type==='user_message').length);assert.equal(s.events.filter(e=>e.type==='permission_resolved').length,pendingBefore.events.filter(e=>e.type==='permission_resolved').length);evidence.checks.push('pending permission refresh keeps original request and neither approves nor resends');
  await page.getByRole('button',{name:'取消任务',exact:true}).click();await idle();s=await snapshot();assert.equal(s.pending.length,0);
  let stale=false;try{await rpc('approve',{id:s.id,acpSessionId:s.acpSessionId,requestId:p.requestId,turnId:p.turnId,optionId:'yes'});}catch{stale=true;}assert(stale);evidence.checks.push('pending web permission cancelled -> stale approval rejected');
+ // Two actual page-created sessions expose the same fixture toolCallId; stale/wrong routing must fail.
+ const firstId=evidence.pluginSessionId;
+ await send('permission');await page.getByRole('button',{name:'拒绝本次',exact:true}).waitFor();const firstSnap=await snapshot(),firstPermission=firstSnap.pending[0];
+ await page.getByRole('button',{name:'新建会话',exact:true}).click();await page.waitForFunction(old=>{const sel=document.querySelector('select[aria-label="选择 Copilot 会话"]');return sel?.value&&sel.value!==old;},firstId);
+ const secondId=await page.getByRole('combobox',{name:'选择 Copilot 会话'}).inputValue();evidence.pluginSessionId=secondId;await page.getByText('会话详情',{exact:true}).waitFor();
+ await send('permission');await page.getByRole('button',{name:'拒绝本次',exact:true}).waitFor();const secondSnap=await snapshot(),secondPermission=secondSnap.pending[0];assert.equal(firstPermission.toolCall.toolCallId,secondPermission.toolCall.toolCallId);
+ const mismatches=[{id:secondId,acpSessionId:secondSnap.acpSessionId,requestId:firstPermission.requestId,turnId:firstPermission.turnId,optionId:'yes'},{id:firstId,acpSessionId:firstSnap.acpSessionId,requestId:secondPermission.requestId,turnId:secondPermission.turnId,optionId:'yes'}];
+ for(const payload of mismatches){let rejected=false;try{await rpc('approve',payload);}catch{rejected=true;}assert(rejected);}
+ assert.equal((await rpc('snapshot',{id:firstId})).pending[0].requestId,firstPermission.requestId);assert.equal((await snapshot()).pending[0].requestId,secondPermission.requestId);await assert.rejects(access(join(secondSnap.cwd,'allowed.txt')));
+ evidence.crossSessionIsolation={firstId,secondId,sharedToolCallId:firstPermission.toolCall.toolCallId,misroutedApprovalsRejected:mismatches.length,pendingRequestsUnchanged:true};evidence.checks.push('two page-created sessions with identical toolCallId reject cross-session approval in both directions');
+ await page.getByRole('button',{name:'拒绝本次',exact:true}).click();await page.getByRole('button',{name:'拒绝本次',exact:true}).waitFor({state:'hidden'});await idle();await rpc('cancel',{id:firstId});evidence.pluginSessionId=firstId;
+ await page.getByRole('combobox',{name:'选择 Copilot 会话'}).selectOption(firstId);await page.getByText('会话详情',{exact:true}).waitFor();await idle();
  await context.setOffline(true);await page.waitForTimeout(750);await context.setOffline(false);await page.waitForTimeout(900);assert.equal((await snapshot()).acpSessionId,evidence.acpSessionId);await page.getByText('Failed to fetch',{exact:true}).waitFor({state:'hidden'});evidence.checks.push('browser transport disconnect/reconnect retains Host session and clears recovered error');
  await page.screenshot({path:'evidence/dsh-refresh.png',fullPage:true});
  await page.setViewportSize({width:390,height:844});await page.waitForTimeout(250);

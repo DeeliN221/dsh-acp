@@ -1,0 +1,12 @@
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {readFile,realpath,writeFile} from 'node:fs/promises';
+import {resolve} from 'node:path';
+import {subscriptionEnvironment} from '../src/manager.mjs';
+const exec=promisify(execFile),binary=resolve('.runtime/copilot-cli/node_modules/.bin/copilot');
+const metadata=JSON.parse(await readFile('.runtime/copilot-cli/node_modules/@github/copilot/package.json','utf8'));
+const {stdout}=await exec(binary,['--version'],{env:subscriptionEnvironment(),timeout:15000});
+const network=await Promise.all(['https://github.com','https://api.github.com','https://api.githubcopilot.com'].map(async url=>{try{const r=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(10000)});await r.body?.cancel();return {url,status:r.status,authenticated:false};}catch(e){return {url,error:e.name,authenticated:false};}}));
+const rpcTrust=await Promise.all([{}, {Origin:'https://untrusted.invalid'}].map(async headers=>{const r=await fetch('http://127.0.0.1:3188/copilot-acp/list',{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify({type:'client-request',rpcId:'unauthenticated-rework',method:'list',payload:{}}),signal:AbortSignal.timeout(5000)});await r.body?.cancel();return {origin:headers.Origin??'none',authenticated:false,status:r.status};}));
+const evidence={at:new Date().toISOString(),rpcTrust,binary,realPath:await realpath(binary),packageName:metadata.name,packageVersion:metadata.version,versionOutput:stdout.trim(),network,authentication:'See separately rerun official-probe.json: official session/new requires authentication; no login attempted',installation:'Existing task-local official @github/copilot package, no global replacement'};
+await writeFile('evidence/rework-nas-environment.json',JSON.stringify(evidence,null,2)+'\n');console.log(JSON.stringify(evidence,null,2));

@@ -1,5 +1,6 @@
 {
-  "at": "2026-11-19T23:44:03.214Z",
+  "at": "2026-11-20T01:39:59.842Z",
+  "cliPath": "/data/workspace/projects/dsh-copilot-acp/.runtime/copilot-cli/node_modules/.bin/copilot",
   "cliVersion": "1.0.114",
   "transport": "stdio",
   "subscription": "not verified",
