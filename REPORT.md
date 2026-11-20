@@ -2,6 +2,14 @@
 
 日期：2026-11-20（Asia/Shanghai）。状态：原型与NAS协议/网页mock闭环已实现；返工发现Mac隔离官方CLI initialize/session/new真实成功，Mac真实SDK prompt已返回ACP_OK及2个stream chunk，当前继续独立DSH官方网页验收。NAS仍返回Authentication required，不能以此推断Mac也需用户登录。
 
+## 最新验收摘要（以本节和最新实际产物为准）
+
+- 已独立核对Mac官方CLI 1.0.114在真正DSH插件面板的stream、拒绝/允许实际apply_patch、待批取消、失效审批拒绝、错误ACP ID拒绝、刷新无重复执行与同会话续问，核心流程首先在0.1.0通过。不是独立模拟页，也不是仅SDK回调代替网页审批。
+- 当前源码0.1.1已修复模型显示和早期通知问题，13项协议测试、NAS安装包网页11项mock检查通过；Mac最终0.1.1新会话/模型详情/刷新复验仍待原会话证据。完整目标暂未标完成。
+- 实际ACP配置model为gpt-5.6-luna，初始session/new为claude-sonnet-5.5；0.1.0旧截图显示初值的问题有记录，不能当实际运行模型。
+- 官方/usage报告AI Credits，传CLI环境不含BYOK/token且默认providers.json仅检查不存在；具体provider/订阅来源最终核查仍在进行，不声称已知道付费套餐。没有变更账号或计费。
+- 用户自动重启通知后先核对未知外部状态，原NAS所有job登记丢失/结束，旧job ID不得再被当作当前运行状态。Mac运行归属和最终停止方法以最新runtime文件为准；不会重启生产DSH。
+
 ## 目标与边界
 
 使用官方 `copilot --acp --stdio` 与 @agentclientprotocol/sdk，构建可安装 DSH Host + Web 插件面板。不是替换原生聊天后端；DSH 工具、记忆、子智能体不自动继承。复用官方 CLI 订阅登录，不读取 token、不用 Magpie/BYOK、不修改计费设置。

@@ -4,11 +4,15 @@ DSH Web **插件面板**，Host 启动官方 `copilot --acp --stdio`。这不是
 
 ## 状态
 
-官方 CLI 1.0.114 的 initialize 已成功，但 session/new 实际返回 Authentication required。**尚未完成官方模型/订阅、真实工具审批等验收。** 协议 mock 与真实 DSH 插件页面验收单独记录于 REPORT.md、evidence/。不得将 synthetic fixture 回复当作 Copilot 回复。
+已在Mac隔离官方CLI 1.0.114上完成initialize/session/new、真实SDK回复及真正DSH插件网页的流式回复、逐次拒绝/允许文件写入、取消、旧审批拒绝、刷新不重发和同会话续问。NAS本地官方CLI仍缺认证，不能据此推断Mac也需登录。
+
+官方网页完整流程首先验于0.1.0；0.1.1修复实际模型元数据不更新及早期通知丢失，13项协议测试与NAS安装网页11项mock检查已过，Mac最终修正版复验与非BYOK来源核查按REPORT.md最新摘要判断，不能用旧包截图冒充新包已验。模型实际config_option_update报告gpt-5.6-luna，初始session/new曾报告claude-sonnet-5.5。
+
+真实官方证据见evidence/mac-real-acceptance.json、mac-host-journal-summary.json及mac-web-*.png；synthetic证据单独存于browser-e2e.json。不将mock回复当作Copilot回复、不更改现有计费设置。
 
 ## 构建和安装
 
-`npm ci --ignore-scripts`、`npm run build`、`npm test`、`npm pack`。
+`npm ci --ignore-scripts`、`npm run build`、`npm test`、`npm pack`。当前产品源码版本0.1.1；已验收安装包的精确SHA256记录于REPORT.md。文档更新不等于另一份内容不同的包已通过实测，不用未核对的相同版本号代替哈希。
 
 将生成的 tgz 通过 `dsh plugin --profile <隔离profile> add <绝对tgz路径>` 安装到**独立 DSH_HOME**，并在该 profile package manifest 的 `dsh.profile.bundles` 启用 `dsh-copilot-acp`。仅 dependencies 不等于启用 bundle。用 profile patch 覆盖同名条目完整 config，见 examples/isolated.patch.yml。executable 为核实后的官方 CLI 路径，workspaceRoot/stateDir 必须是原型专用目录。
 
