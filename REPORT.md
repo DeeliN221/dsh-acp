@@ -182,7 +182,7 @@ NAS测试隧道曾被现有SSH multiplex接管；已仅cancel该任务localforwa
 
 首次网页追加调用超时，先读原会话history与inbox，未见该要求送达；随后精简补发remote-b2e4ce915f50150da1af62142f8349a292ff688c已accepted。没有盲目重复派发。远端已实际确认CLI1.0.114支持--acp/--stdio，任务目录SDK2.8已安装；initialize/new/prompt与DSH网页完整验收仍以待回传实际文件为准，未提前声称通过。全部验证使用现有登录，不取token、不改计费。
 
-已派发真正原生DSH面板的stream、model详情、allow/reject实际文件、待批错误ACP ID/取消/stale审批、精确刷新不重放和续问；只有专用DSH_HOME/profile/loopback优先3208，须托管job并记录URL/stop。远端完成/失败自动回报，无需用户重复追问。NAS可用只读read-work-artifacts.mjs核对专用报告JSON和截图文件清单，禁止读取startup鉴权日志或凭据。随后实际取回work-official-probe.json和REPORT-WORK.md：official agentInfo Copilot1.0.114，sessionId40f689da-3953-4020-9026-e1fb52abf8e8，模型claude-sonnet-5.5，2个agent_message_chunk分别WORK_ACP_和OK，stopReason=end_turn，errors为空、finished=true，无工具权限请求。此为真实模型成功，不再存在旧Mac认证前置条件。0.1.1真正DSH网页全流程与订阅来源核查仍待远端后续实际证据。
+已派发真正原生DSH面板的stream、model详情、allow/reject实际文件、待批错误ACP ID/取消/stale审批、精确刷新不重放和续问；只有专用DSH_HOME/profile/loopback优先3208，须托管job并记录URL/stop。远端完成/失败自动回报，无需用户重复追问。NAS可用只读read-work-artifacts.mjs核对专用报告JSON和截图文件清单，禁止读取startup鉴权日志或凭据。随后实际取回work-official-probe.json和REPORT-WORK.md：official agentInfo Copilot1.0.114，sessionId40f689da-3953-4020-9026-e1fb52abf8e8，模型claude-sonnet-5.5，2个agent_message_chunk分别WORK_ACP_和OK，stopReason=end_turn，errors为空、finished=true，无工具权限请求。此为真实模型成功，不再存在旧Mac认证前置条件。0.1.1真正DSH网页全流程与订阅来源核查仍待远端后续实际证据。第8轮只读核对原会话推进到seq494：RPC路径确认，Playwright缺失4个Chromium库已下载解包到任务.runtime/syslibs而非系统安装，原生DSH页面、Preview Notice与Copilot入口已实际打开；仅据此确认浏览器阶段已启动，不计为stream/permission/cancel/refresh通过。
 
 ## 来源
 
