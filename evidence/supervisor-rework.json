@@ -36,5 +36,6 @@
     "cancelledPermissionRejected": true,
     "pendingRefreshRetained": true
   },
-  "fullOfficialAcceptance": "not complete; real model/subscription/tools await official user authorization"
+  "macOfficial": {"evidence": "mac-official-probe.json", "initializeSucceeded": true, "sessionNewSucceeded": true, "currentModelId": "claude-sonnet-5.5", "subscription": "not verified"},
+  "fullOfficialAcceptance": "in progress on Mac; NAS authentication failure does not block Mac official prompt and Web acceptance"
 }

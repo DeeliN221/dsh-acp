@@ -1,6 +1,6 @@
 # Copilot ACP 原型执行报告
 
-日期：2026-11-20（Asia/Shanghai）。状态：原型已实现；协议与真实 DSH 页面上的 synthetic ACP 闭环通过。官方 CLI initialize 通过，官方完整验收因缺登录未完成。
+日期：2026-11-20（Asia/Shanghai）。状态：原型与NAS协议/网页mock闭环已实现；返工发现Mac隔离官方CLI initialize/session/new真实成功，当前继续Mac官方prompt与独立DSH网页验收。NAS仍返回Authentication required，不能以此推断Mac也需用户登录。
 
 ## 目标与边界
 
@@ -52,7 +52,7 @@
 
 ## 已知限制
 
-- 当前唯一真实阻碍是官方 Copilot 缺认证；Mac也无CLI/已登录证据。用户可在NAS同用户终端运行本仓库 .runtime/copilot-cli/node_modules/.bin/copilot login --device-code，亲自在GitHub官方页面授权；不把任何token给Agent。登录后重新新建会话并补做全部官方验收，核对模型与订阅非BYOK/现有计费设置。
+- 初次交付时仅NAS隔离CLI返回缺认证，Mac当时尚未安装；返工已完成Mac隔离官方CLI并成功新建真实会话（见Checkpoint 5）。NAS仍可由用户自愿在同用户终端执行官方device-code登录，但这不是继续Mac验收的前置条件。不向Agent提供token、不从其它应用提取凭据。实际模型prompt、网页权限与订阅非BYOK确认按Mac后续证据判断。
 - 保存日志包含提示/回复/权限rawInput，可能有业务敏感内容；未采集CLI stderr。文件mode600，不提交 .runtime。
 - cwd固定专用目录与逐次审批不是OS沙箱；工具实际路径/命令需要用户审核。既有官方CLI provider/permission配置可能影响行为，未读凭据、未改配置，不能宣称其既有配置已经安全审计。
 - 第一版不提供模型选择UI、重启恢复、DSH工具桥、任意MCP注入、自动批准；只显示官方新会话报告的模型。日志常驻内存/追加文件，无分页清理配额，长会话/生产多用户规模未验收。
@@ -105,7 +105,16 @@ dsh-copilot-acp-0.1.0.tgz   (可安装产物，不入Git)
 5. 此轮npm test 11项通过，强化后的真实DSH/模拟agent浏览器检查10项通过、无pageerror。早期新增DOM一致性断言因在Host idle而浏览器还未消费最后一批事件时截图失败，补同步后全部通过；没有删除断言。正式结果见evidence/browser-e2e.json。产品源码/安装包未改变；本轮只增加测试及取证能力。
 6. 原隔离官方job bash-320ed1ff42d744ee已停止以运行补验；当前最终官方模式job为bash-ca2c7f7f144b4dc3，地址仍http://127.0.0.1:3188/。停止使用job_kill同ID；不得据早期jobID停止其它任务。
 
-官方模型、订阅非BYOK、真实工具审批仍未验收，不因mock测试通过而标完成。Mac结果与最终返工提交在后续checkpoint补充。
+官方模型、订阅非BYOK、真实工具审批仍未验收，不因mock测试通过而标完成。
+
+### Checkpoint 5：Mac官方新会话成功，继续真实验收
+
+Mac专用验证会话工具结果seq154及实际文件read seq158已核对，安装官方@github/copilot 1.0.114和SDK2.8.0后，initialize与session/new均成功，真实ACP会话86cba7e6-824d-4256-8b4f-613145761b4a、currentModelId=claude-sonnet-5.5。完整无密钥证据复制到evidence/mac-official-probe.json，并保留remote session/seq来源。此前全局“唯一阻碍是缺官方登录”的结论已被新事实推翻：NAS仍缺认证，Mac可新建会话，不能要求用户先登录后才继续。
+
+已将SHA256完全一致的原安装包通过base64数据传至原Mac验证续接会话，request remote-ea0398073a867f65a63cd412800a0b684699f45f，仅允许落在同一专用目录；要求先校验hash，再在独立DSH_HOME/profile/127.0.0.1:3198启动已授权隔离实例，先真实简单prompt，再实际网页允许/拒绝、取消、刷新连续会话。远端不得改包内源码或共享DSH；源码仍NAS唯一owner。所有新的验证脚本/依赖/工作区均远端专用验证目录，生产服务不变。真实prompt、工具与订阅确认结果仍待实际产物，session/new成功不等于订阅计费已验证。
+
+本地增量提交2f22f08已包含主管取消/跨会话/刷新补验；本checkpoint继续在同一任务推进，尚非最终完成。
+
 
 ## 来源
 

@@ -1,0 +1,141 @@
+{
+  "timestamp": "2026-11-20T01:44:29.923Z",
+  "cli": {
+    "realPath": "/Users/xbugs/projects/dsh-copilot-acp-validation/node_modules/@github/copilot/npm-loader.js",
+    "nativePath": "/Users/xbugs/projects/dsh-copilot-acp-validation/node_modules/@github/copilot-darwin-arm64/copilot",
+    "version": "GitHub Copilot CLI 1.0.114."
+  },
+  "initialize": {
+    "protocolVersion": 1,
+    "agentInfo": {
+      "name": "Copilot",
+      "title": "Copilot",
+      "version": "1.0.114"
+    },
+    "capabilities": {
+      "auth": {
+        "logout": {}
+      },
+      "loadSession": true,
+      "mcpCapabilities": {
+        "http": true,
+        "sse": true
+      },
+      "promptCapabilities": {
+        "image": true,
+        "audio": false,
+        "embeddedContext": true
+      },
+      "sessionCapabilities": {
+        "close": {},
+        "list": {}
+      }
+    },
+    "authMethods": [
+      {
+        "id": "copilot-login",
+        "name": "Log in with Copilot CLI"
+      }
+    ]
+  },
+  "newSession": {
+    "id": "86cba7e6-824d-4256-8b4f-613145761b4a",
+    "models": {
+      "availableModels": [
+        {
+          "modelId": "auto",
+          "name": "Auto",
+          "description": "Let Copilot pick the best model"
+        },
+        {
+          "modelId": "claude-sonnet-5.5",
+          "name": "Claude Sonnet 5.5",
+          "description": "Versatile · Medium cost"
+        },
+        {
+          "modelId": "claude-sonnet-5",
+          "name": "Claude Sonnet 5",
+          "description": "Versatile · Medium cost"
+        },
+        {
+          "modelId": "claude-haiku-5.5",
+          "name": "Claude Haiku 5.5",
+          "description": "Lightweight · Low cost"
+        },
+        {
+          "modelId": "claude-haiku-4.5",
+          "name": "Claude Haiku 4.5",
+          "description": "Lightweight · Low cost"
+        },
+        {
+          "modelId": "gpt-6.1-terra",
+          "name": "GPT-6.1 Terra",
+          "description": "Versatile · Low cost"
+        },
+        {
+          "modelId": "gpt-6-luna",
+          "name": "GPT-6 Luna",
+          "description": "Lightweight · Low cost"
+        },
+        {
+          "modelId": "gpt-5.6-luna",
+          "name": "GPT-5.6 Luna",
+          "description": "Lightweight · Low cost"
+        },
+        {
+          "modelId": "gpt-5.3-codex",
+          "name": "GPT-5.3-Codex",
+          "description": "Powerful · Medium cost"
+        },
+        {
+          "modelId": "mai-code-1.1-flash",
+          "name": "MAI-Code-1.1-Flash",
+          "description": "Lightweight · Low cost"
+        },
+        {
+          "modelId": "gemini-3.8-flash",
+          "name": "Gemini 3.8 Flash",
+          "description": "Versatile · Low cost"
+        },
+        {
+          "modelId": "grok-4.7",
+          "name": "Grok 4.7",
+          "description": "Versatile · Medium cost"
+        },
+        {
+          "modelId": "grok-4.6",
+          "name": "Grok 4.6",
+          "description": "Versatile · Medium cost"
+        },
+        {
+          "modelId": "kimi-k3",
+          "name": "Kimi K3",
+          "description": "Powerful · Medium cost"
+        },
+        {
+          "modelId": "gemini-4-hydrogen",
+          "name": "Gemini 4 Hydrogen",
+          "description": "Versatile · Medium cost"
+        },
+        {
+          "modelId": "mai-code-2-flash",
+          "name": "MAI Code 2 Flash",
+          "description": "Lightweight · Low cost"
+        },
+        {
+          "modelId": "mai-code-2",
+          "name": "MAI Code 2",
+          "description": "Powerful · Low cost"
+        }
+      ],
+      "currentModelId": "claude-sonnet-5.5"
+    }
+  },
+  "subscription": "not verified",
+  "provenance": {
+    "device": "mac",
+    "sessionId": "session-0969b8a2-c09f-5215-85fc-f44bb3d3b8c0",
+    "toolResultSeq": 154,
+    "actualFileReadSeq": 158
+  }
+}
