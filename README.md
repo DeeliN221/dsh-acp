@@ -4,7 +4,7 @@ DSH Web **插件面板**，Host 启动官方 `copilot --acp --stdio`。这不是
 
 ## 状态
 
-最新可审阅结论见 [FINAL-REPORT.md](FINAL-REPORT.md)。当前Mac默认钥匙串已锁定（只读API核实），0.1.1官方新会话复验返回Authentication required，尚未通过；需本机正常解锁后继续，不向agent提供密码。既有官方网页成功证据与此次失败分别保留。
+最新可审阅结论见 [FINAL-REPORT.md](FINAL-REPORT.md)。按用户最新返工要求，优先切换到work WSL现有官方Copilot登录；专用会话及0.1.1完整安装包已就绪，真实协议/网页验收进行中。NAS与Mac认证问题仅保留为历史证据，不要求用户在它们上重新登录。
 
 已在Mac隔离官方CLI 1.0.114上完成initialize/session/new、真实SDK回复及真正DSH插件网页的流式回复、逐次拒绝/允许文件写入、取消、旧审批拒绝、刷新不重发和同会话续问。NAS本地官方CLI仍缺认证，不能据此推断Mac也需登录。
 

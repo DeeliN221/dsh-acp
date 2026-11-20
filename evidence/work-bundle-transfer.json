@@ -1,0 +1,7 @@
+{
+  "path": "/home/zzl/projects/dsh-copilot-acp-validation/.runtime/nas-transfer/dsh-copilot-acp-0.1.1.tgz",
+  "bytes": 12001,
+  "sha256": "fb49ae72e52d3956bd3908bf4c43ec1113b39a053613d4b510a3a9bf63408fd8",
+  "owner": "NAS transfer inbox writer; work verifier reads only",
+  "transport": "configured work SSH with WSL Ubuntu; text-safe base64 decoded on target"
+}

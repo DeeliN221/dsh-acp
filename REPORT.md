@@ -4,6 +4,8 @@
 
 ## 最新验收摘要（以本节和最新实际产物为准）
 
+用户新反馈指定work WSL有已登录Copilot，已切换优先验证环境。2026-11-20本轮工具list确认work online且允许根/home/zzl/projects，创建专用session-eb4d632d-5173-50ed-849a-a7218b4e72a2并派发初始探测已accepted。已向专用nas-transfer收件目录可靠传输原0.1.1包，远端实际12001bytes及SHA256 fb49ae72e52d3956bd3908bf4c43ec1113b39a053613d4b510a3a9bf63408fd8一致；远端验证器只读收件箱，其它验证文件由其唯一写。旧Mac钥匙串条件不再作为全任务前置条件，不要求NAS/Mac重新登录。work官方新会话/网页结果以本轮实际证据为准，尚未提前声称通过。
+
 0.1.1最后复验遇到已核实的Mac钥匙串锁定：Security.framework只读状态API返回unlocked=false，未读取任何凭据项目。SSH与GUI用户上下文的新CLI均要求Authentication required；已保留失败JSON/截图。旧0.1.0官方网页成功证据仍有效，但不能宣称最新包官方复验通过。需要本机正常解锁login钥匙串后继续，不请求密码、不能自动绕过macOS。最终可审阅交付见FINAL-REPORT.md；目标保持active。
 
 - 已独立核对Mac官方CLI 1.0.114在真正DSH插件面板的stream、拒绝/允许实际apply_patch、待批取消、失效审批拒绝、错误ACP ID拒绝、刷新无重复执行与同会话续问，核心流程首先在0.1.0通过。不是独立模拟页，也不是仅SDK回调代替网页审批。
@@ -171,6 +173,16 @@ NAS测试隧道曾被现有SSH multiplex接管；已仅cancel该任务localforwa
 为排除SSH用户执行上下文，已仅给本任务建立临时GUI用户launchd项gui/501/site.xbugs.dsh-copilot-acp-final；plist位于本任务private目录，不在LaunchAgents自动启动目录，KeepAlive=false，无生产service重启。GUI上下文同样返回Authentication required。最终只读Security.framework SecKeychainCopyDefault/GetStatus得到unlocked=false；未调用任何credential item查询、未传密码、未试图解锁或变更钥匙串。原因边界为已核实钥匙串当前锁定、新会话无法认证；不能仅凭关联证明所有认证失败均由它导致，也不撤销此前真实官方成功证据。
 
 最终runtime/来源证据见mac-final-runtime.json、mac-keychain-status.json；GUI项最新PID71825，停止命令launchctl bootout gui/501/site.xbugs.dsh-copilot-acp-final。任务最后停留为Mac本机正常解锁后复验最新包；无需提供任何密码给agent。已通过0.1.0核心流程、0.1.1协议/mock回归分别保留，不把最新失败写成通过。
+
+### Checkpoint 10：用户指定work WSL继续官方验收
+
+来源：用户本轮返工follow-up-1443afe7953144a78aa61556cf728677cf6b43cf明确work WSL已有官方Copilot登录。先实时supervisor_remote list得到work online=true和允许根/home/zzl/projects，完整现有会话清单未见本任务验证目录；后一次list超时不当作确定离线。随后create成功确认专用session-eb4d632d-5173-50ed-849a-a7218b4e72a2于允许根，只授权写dsh-copilot-acp-validation子目录，初始探测prompt remote-c5969531f5f6c4dc4a872ab6eee9499228de3f33 accepted。未复用MatX等用户其它项目会话。
+
+恢复同一goal并更新其环境描述为work优先，未创建第二实现/新仓库。原代码提交317322c和原始0.1.1产品包保持不变。现有remote配置核对为SSH别名work、transport=wsl、Ubuntu、DSH_HOME=/home/zzl/.dsh；用该配置的wsl.exe --exec python3 -仅传递完整base64二进制数据，由远端专用nas-transfer解码并readback哈希，避免消息截断。12001bytes及SHA256 fb49ae72e52d3956bd3908bf4c43ec1113b39a053613d4b510a3a9bf63408fd8均实际匹配，证据work-bundle-transfer.json。NAS唯一writer该收件箱，远端只读安装；远端验证器唯一writer其它验证文件，不得修改产品源码或共享runtime。
+
+首次网页追加调用超时，先读原会话history与inbox，未见该要求送达；随后精简补发remote-b2e4ce915f50150da1af62142f8349a292ff688c已accepted。没有盲目重复派发。远端已实际确认CLI1.0.114支持--acp/--stdio，任务目录SDK2.8已安装；initialize/new/prompt与DSH网页完整验收仍以待回传实际文件为准，未提前声称通过。全部验证使用现有登录，不取token、不改计费。
+
+已派发真正原生DSH面板的stream、model详情、allow/reject实际文件、待批错误ACP ID/取消/stale审批、精确刷新不重放和续问；只有专用DSH_HOME/profile/loopback优先3208，须托管job并记录URL/stop。远端完成/失败自动回报，无需用户重复追问。NAS可用只读read-work-artifacts.mjs核对专用报告JSON和截图文件清单，禁止读取startup鉴权日志或凭据。随后实际取回work-official-probe.json和REPORT-WORK.md：official agentInfo Copilot1.0.114，sessionId40f689da-3953-4020-9026-e1fb52abf8e8，模型claude-sonnet-5.5，2个agent_message_chunk分别WORK_ACP_和OK，stopReason=end_turn，errors为空、finished=true，无工具权限请求。此为真实模型成功，不再存在旧Mac认证前置条件。0.1.1真正DSH网页全流程与订阅来源核查仍待远端后续实际证据。
 
 ## 来源
 

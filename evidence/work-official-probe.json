@@ -1,0 +1,808 @@
+{
+  "generatedAt": "2026-11-20T04:16:47.722Z",
+  "task": "dsh-copilot-acp-validation",
+  "cli": {
+    "path": "/home/zzl/.local/bin/copilot",
+    "args": [
+      "--acp",
+      "--stdio"
+    ]
+  },
+  "sdk": {
+    "package": "@agentclientprotocol/sdk",
+    "version": "2.8.0"
+  },
+  "envAllowlist": [
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "TMPDIR",
+    "TEMP",
+    "SystemRoot",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "LANG"
+  ],
+  "envPassed": [
+    "PATH",
+    "HOME",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "LANG"
+  ],
+  "initialize": {
+    "protocolVersion": 1,
+    "agentCapabilities": {
+      "auth": {
+        "logout": {}
+      },
+      "loadSession": true,
+      "mcpCapabilities": {
+        "http": true,
+        "sse": true
+      },
+      "promptCapabilities": {
+        "image": true,
+        "audio": false,
+        "embeddedContext": true
+      },
+      "sessionCapabilities": {
+        "close": {},
+        "list": {}
+      }
+    },
+    "agentInfo": {
+      "name": "Copilot",
+      "title": "Copilot",
+      "version": "1.0.114"
+    },
+    "authMethods": [
+      {
+        "id": "copilot-login",
+        "name": "Log in with Copilot CLI",
+        "hasEnvVar": false
+      }
+    ]
+  },
+  "sessionNew": {
+    "models": {
+      "availableModels": [
+        {
+          "modelId": "auto",
+          "name": "Auto",
+          "description": "Let Copilot pick the best model"
+        },
+        {
+          "modelId": "auto",
+          "name": "Auto",
+          "description": "Auto"
+        },
+        {
+          "modelId": "claude-sonnet-5.5",
+          "name": "Claude Sonnet 5.5",
+          "description": "Versatile · Medium cost"
+        },
+        {
+          "modelId": "claude-sonnet-5",
+          "name": "Claude Sonnet 5",
+          "description": "Versatile · Medium cost"
+        },
+        {
+          "modelId": "claude-fable-5.2",
+          "name": "Claude Fable 5.2",
+          "description": "Powerful · Very high cost"
+        },
+        {
+          "modelId": "claude-fable-5.1",
+          "name": "Claude Fable 5.1",
+          "description": "Powerful · Very high cost"
+        },
+        {
+          "modelId": "claude-fable-5",
+          "name": "Claude Fable 5",
+          "description": "Powerful · Very high cost"
+        },
+        {
+          "modelId": "claude-opus-5.5",
+          "name": "Claude Opus 5.5",
+          "description": "Powerful · High cost"
+        },
+        {
+          "modelId": "claude-opus-4.8-fast",
+          "name": "Claude Opus 4.8 (fast mode)",
+          "description": "Powerful · Very high cost"
+        },
+        {
+          "modelId": "claude-haiku-5.5",
+          "name": "Claude Haiku 5.5",
+          "description": "Lightweight · Low cost"
+        },
+        {
+          "modelId": "claude-haiku-4.5",
+          "name": "Claude Haiku 4.5",
+          "description": "Lightweight · Low cost"
+        },
+        {
+          "modelId": "gpt-6.2-sol",
+          "name": "GPT-6.2 Sol",
+          "description": "Powerful · Medium cost"
+        },
+        {
+          "modelId": "gpt-6.2-astra",
+          "name": "GPT-6.2 Astra",
+          "description": "Powerful · Very high cost"
+        },
+        {
+          "modelId": "gpt-6.1-sol",
+          "name": "GPT-6.1 Sol",
+          "description": "Powerful · Medium cost"
+        },
+        {
+          "modelId": "gpt-6.1-terra",
+          "name": "GPT-6.1 Terra",
+          "description": "Versatile · Low cost"
+        },
+        {
+          "modelId": "gpt-6-sol",
+          "name": "GPT-6 Sol",
+          "description": "Powerful · Medium cost"
+        },
+        {
+          "modelId": "gpt-6-luna",
+          "name": "GPT-6 Luna",
+          "description": "Lightweight · Low cost"
+        },
+        {
+          "modelId": "gpt-6-astra",
+          "name": "GPT-6 Astra",
+          "description": "Powerful · Very high cost"
+        },
+        {
+          "modelId": "gpt-5.6-sol",
+          "name": "GPT-5.6 Sol",
+          "description": "Powerful · High cost"
+        },
+        {
+          "modelId": "gpt-5.6-luna",
+          "name": "GPT-5.6 Luna",
+          "description": "Lightweight · Low cost"
+        },
+        {
+          "modelId": "gpt-5.3-codex",
+          "name": "GPT-5.3-Codex",
+          "description": "Powerful · Medium cost"
+        },
+        {
+          "modelId": "mai-code-1.1-flash",
+          "name": "MAI-Code-1.1-Flash",
+          "description": "Lightweight · Low cost"
+        },
+        {
+          "modelId": "gemini-4-carbon",
+          "name": "Gemini 4 Carbon",
+          "description": "Powerful · Medium cost"
+        },
+        {
+          "modelId": "gemini-4-argon",
+          "name": "Gemini 4 Argon",
+          "description": "Powerful · Medium cost"
+        },
+        {
+          "modelId": "gemini-3.8-flash",
+          "name": "Gemini 3.8 Flash",
+          "description": "Versatile · Low cost"
+        },
+        {
+          "modelId": "grok-4.7",
+          "name": "Grok 4.7",
+          "description": "Versatile · Medium cost"
+        },
+        {
+          "modelId": "grok-4.6",
+          "name": "Grok 4.6",
+          "description": "Versatile · Medium cost"
+        },
+        {
+          "modelId": "kimi-k3",
+          "name": "Kimi K3",
+          "description": "Powerful · Medium cost"
+        },
+        {
+          "modelId": "gemini-4-hydrogen",
+          "name": "Gemini 4 Hydrogen",
+          "description": "Versatile · Medium cost"
+        },
+        {
+          "modelId": "gemini-4-neon",
+          "name": "Gemini 4 Neon",
+          "description": "Versatile · Medium cost"
+        },
+        {
+          "modelId": "mai-code-2-flash",
+          "name": "MAI Code 2 Flash",
+          "description": "Lightweight · Low cost"
+        },
+        {
+          "modelId": "mai-code-2",
+          "name": "MAI Code 2",
+          "description": "Powerful · Low cost"
+        }
+      ],
+      "currentModelId": "claude-sonnet-5.5"
+    },
+    "configOptions": [
+      {
+        "type": "select",
+        "id": "mode",
+        "name": "Mode",
+        "category": "mode",
+        "description": "Controls how Copilot responds: a conversational agent, planning multi-step work, or autonomous autopilot.",
+        "currentValue": "https://agentclientprotocol.com/protocol/session-modes#agent",
+        "options": [
+          {
+            "value": "https://agentclientprotocol.com/protocol/session-modes#agent",
+            "name": "Agent",
+            "description": "Default agent mode for conversational interactions"
+          },
+          {
+            "value": "https://agentclientprotocol.com/protocol/session-modes#plan",
+            "name": "Plan",
+            "description": "Plan mode for creating and executing multi-step plans"
+          },
+          {
+            "value": "https://agentclientprotocol.com/protocol/session-modes#autopilot",
+            "name": "Autopilot",
+            "description": "Autonomous mode that enables allow-all and runs until task completion without user interaction (experimental)"
+          }
+        ]
+      },
+      {
+        "type": "select",
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "description": "The AI model Copilot uses to generate responses.",
+        "currentValue": "claude-sonnet-5.5",
+        "options": [
+          {
+            "value": "auto",
+            "name": "Auto",
+            "description": "Let Copilot pick the best model"
+          },
+          {
+            "value": "auto",
+            "name": "Auto",
+            "description": "Auto"
+          },
+          {
+            "value": "claude-sonnet-5.5",
+            "name": "Claude Sonnet 5.5",
+            "description": "Versatile · Medium cost"
+          },
+          {
+            "value": "claude-sonnet-5",
+            "name": "Claude Sonnet 5",
+            "description": "Versatile · Medium cost"
+          },
+          {
+            "value": "claude-fable-5.2",
+            "name": "Claude Fable 5.2",
+            "description": "Powerful · Very high cost"
+          },
+          {
+            "value": "claude-fable-5.1",
+            "name": "Claude Fable 5.1",
+            "description": "Powerful · Very high cost"
+          },
+          {
+            "value": "claude-fable-5",
+            "name": "Claude Fable 5",
+            "description": "Powerful · Very high cost"
+          },
+          {
+            "value": "claude-opus-5.5",
+            "name": "Claude Opus 5.5",
+            "description": "Powerful · High cost"
+          },
+          {
+            "value": "claude-opus-4.8-fast",
+            "name": "Claude Opus 4.8 (fast mode)",
+            "description": "Powerful · Very high cost"
+          },
+          {
+            "value": "claude-haiku-5.5",
+            "name": "Claude Haiku 5.5",
+            "description": "Lightweight · Low cost"
+          },
+          {
+            "value": "claude-haiku-4.5",
+            "name": "Claude Haiku 4.5",
+            "description": "Lightweight · Low cost"
+          },
+          {
+            "value": "gpt-6.2-sol",
+            "name": "GPT-6.2 Sol",
+            "description": "Powerful · Medium cost"
+          },
+          {
+            "value": "gpt-6.2-astra",
+            "name": "GPT-6.2 Astra",
+            "description": "Powerful · Very high cost"
+          },
+          {
+            "value": "gpt-6.1-sol",
+            "name": "GPT-6.1 Sol",
+            "description": "Powerful · Medium cost"
+          },
+          {
+            "value": "gpt-6.1-terra",
+            "name": "GPT-6.1 Terra",
+            "description": "Versatile · Low cost"
+          },
+          {
+            "value": "gpt-6-sol",
+            "name": "GPT-6 Sol",
+            "description": "Powerful · Medium cost"
+          },
+          {
+            "value": "gpt-6-luna",
+            "name": "GPT-6 Luna",
+            "description": "Lightweight · Low cost"
+          },
+          {
+            "value": "gpt-6-astra",
+            "name": "GPT-6 Astra",
+            "description": "Powerful · Very high cost"
+          },
+          {
+            "value": "gpt-5.6-sol",
+            "name": "GPT-5.6 Sol",
+            "description": "Powerful · High cost"
+          },
+          {
+            "value": "gpt-5.6-luna",
+            "name": "GPT-5.6 Luna",
+            "description": "Lightweight · Low cost"
+          },
+          {
+            "value": "gpt-5.3-codex",
+            "name": "GPT-5.3-Codex",
+            "description": "Powerful · Medium cost"
+          },
+          {
+            "value": "mai-code-1.1-flash",
+            "name": "MAI-Code-1.1-Flash",
+            "description": "Lightweight · Low cost"
+          },
+          {
+            "value": "gemini-4-carbon",
+            "name": "Gemini 4 Carbon",
+            "description": "Powerful · Medium cost"
+          },
+          {
+            "value": "gemini-4-argon",
+            "name": "Gemini 4 Argon",
+            "description": "Powerful · Medium cost"
+          },
+          {
+            "value": "gemini-3.8-flash",
+            "name": "Gemini 3.8 Flash",
+            "description": "Versatile · Low cost"
+          },
+          {
+            "value": "grok-4.7",
+            "name": "Grok 4.7",
+            "description": "Versatile · Medium cost"
+          },
+          {
+            "value": "grok-4.6",
+            "name": "Grok 4.6",
+            "description": "Versatile · Medium cost"
+          },
+          {
+            "value": "kimi-k3",
+            "name": "Kimi K3",
+            "description": "Powerful · Medium cost"
+          },
+          {
+            "value": "gemini-4-hydrogen",
+            "name": "Gemini 4 Hydrogen",
+            "description": "Versatile · Medium cost"
+          },
+          {
+            "value": "gemini-4-neon",
+            "name": "Gemini 4 Neon",
+            "description": "Versatile · Medium cost"
+          },
+          {
+            "value": "mai-code-2-flash",
+            "name": "MAI Code 2 Flash",
+            "description": "Lightweight · Low cost"
+          },
+          {
+            "value": "mai-code-2",
+            "name": "MAI Code 2",
+            "description": "Powerful · Low cost"
+          }
+        ]
+      },
+      {
+        "type": "select",
+        "id": "reasoning_effort",
+        "name": "Reasoning Effort",
+        "category": "thought_level",
+        "description": "How much reasoning the model performs before responding. Higher effort can improve quality at the cost of speed.",
+        "currentValue": "medium",
+        "options": [
+          {
+            "value": "low",
+            "name": "low",
+            "description": "Minimal reasoning before responding."
+          },
+          {
+            "value": "medium",
+            "name": "medium",
+            "description": "Balanced reasoning and speed."
+          },
+          {
+            "value": "high",
+            "name": "high",
+            "description": "More thorough reasoning; slower responses."
+          },
+          {
+            "value": "xhigh",
+            "name": "xhigh",
+            "description": "Extensive reasoning for the hardest problems."
+          },
+          {
+            "value": "max",
+            "name": "max",
+            "description": "Maximum reasoning; slowest but most thorough."
+          }
+        ]
+      },
+      {
+        "type": "select",
+        "id": "allow_all",
+        "name": "Allow All",
+        "category": "permissions",
+        "description": "Controls whether Copilot prompts for approval before using tools, accessing paths, or fetching URLs.",
+        "currentValue": "off",
+        "options": [
+          {
+            "value": "on",
+            "name": "On",
+            "description": "Automatically approve all tool, path, and URL requests"
+          },
+          {
+            "value": "off",
+            "name": "Off",
+            "description": "Require approval for tool, path, and URL requests"
+          }
+        ]
+      }
+    ],
+    "modes": {
+      "availableModes": [
+        {
+          "id": "https://agentclientprotocol.com/protocol/session-modes#agent",
+          "name": "Agent",
+          "description": "Default agent mode for conversational interactions"
+        },
+        {
+          "id": "https://agentclientprotocol.com/protocol/session-modes#plan",
+          "name": "Plan",
+          "description": "Plan mode for creating and executing multi-step plans"
+        },
+        {
+          "id": "https://agentclientprotocol.com/protocol/session-modes#autopilot",
+          "name": "Autopilot",
+          "description": "Autonomous mode that enables allow-all and runs until task completion without user interaction (experimental)"
+        }
+      ],
+      "currentModeId": "https://agentclientprotocol.com/protocol/session-modes#agent"
+    },
+    "sessionId": "40f689da-3953-4020-9026-e1fb52abf8e8"
+  },
+  "prompt": {
+    "chunks": [
+      {
+        "messageId": "df1ef058-eb62-42f1-88e2-aaf768eedcef",
+        "contentType": "text",
+        "text": "WORK_ACP_"
+      },
+      {
+        "messageId": "df1ef058-eb62-42f1-88e2-aaf768eedcef",
+        "contentType": "text",
+        "text": "OK"
+      }
+    ],
+    "text": "Reply exactly WORK_ACP_OK. Do not use tools.",
+    "stopReason": "end_turn",
+    "usage": {
+      "inputTokens": 26724,
+      "outputTokens": 12,
+      "totalTokens": 26736,
+      "thoughtTokens": 0,
+      "cachedReadTokens": 0,
+      "cachedWriteTokens": 26720
+    },
+    "elapsedMs": 10697
+  },
+  "permissionRequests": [],
+  "configOptionUpdates": [
+    [
+      {
+        "currentValue": "https://agentclientprotocol.com/protocol/session-modes#agent",
+        "options": [
+          {
+            "value": "https://agentclientprotocol.com/protocol/session-modes#agent",
+            "name": "Agent",
+            "description": "Default agent mode for conversational interactions"
+          },
+          {
+            "value": "https://agentclientprotocol.com/protocol/session-modes#plan",
+            "name": "Plan",
+            "description": "Plan mode for creating and executing multi-step plans"
+          },
+          {
+            "value": "https://agentclientprotocol.com/protocol/session-modes#autopilot",
+            "name": "Autopilot",
+            "description": "Autonomous mode that enables allow-all and runs until task completion without user interaction (experimental)"
+          }
+        ],
+        "type": "select",
+        "id": "mode",
+        "name": "Mode",
+        "description": "Controls how Copilot responds: a conversational agent, planning multi-step work, or autonomous autopilot.",
+        "category": "mode"
+      },
+      {
+        "currentValue": "claude-sonnet-5.5",
+        "options": [
+          {
+            "value": "auto",
+            "name": "Auto",
+            "description": "Let Copilot pick the best model"
+          },
+          {
+            "value": "auto",
+            "name": "Auto",
+            "description": "Auto"
+          },
+          {
+            "value": "claude-sonnet-5.5",
+            "name": "Claude Sonnet 5.5",
+            "description": "Versatile · Medium cost"
+          },
+          {
+            "value": "claude-sonnet-5",
+            "name": "Claude Sonnet 5",
+            "description": "Versatile · Medium cost"
+          },
+          {
+            "value": "claude-fable-5.2",
+            "name": "Claude Fable 5.2",
+            "description": "Powerful · Very high cost"
+          },
+          {
+            "value": "claude-fable-5.1",
+            "name": "Claude Fable 5.1",
+            "description": "Powerful · Very high cost"
+          },
+          {
+            "value": "claude-fable-5",
+            "name": "Claude Fable 5",
+            "description": "Powerful · Very high cost"
+          },
+          {
+            "value": "claude-opus-5.5",
+            "name": "Claude Opus 5.5",
+            "description": "Powerful · High cost"
+          },
+          {
+            "value": "claude-opus-4.8-fast",
+            "name": "Claude Opus 4.8 (fast mode)",
+            "description": "Powerful · Very high cost"
+          },
+          {
+            "value": "claude-haiku-5.5",
+            "name": "Claude Haiku 5.5",
+            "description": "Lightweight · Low cost"
+          },
+          {
+            "value": "claude-haiku-4.5",
+            "name": "Claude Haiku 4.5",
+            "description": "Lightweight · Low cost"
+          },
+          {
+            "value": "gpt-6.2-sol",
+            "name": "GPT-6.2 Sol",
+            "description": "Powerful · Medium cost"
+          },
+          {
+            "value": "gpt-6.2-astra",
+            "name": "GPT-6.2 Astra",
+            "description": "Powerful · Very high cost"
+          },
+          {
+            "value": "gpt-6.1-sol",
+            "name": "GPT-6.1 Sol",
+            "description": "Powerful · Medium cost"
+          },
+          {
+            "value": "gpt-6.1-terra",
+            "name": "GPT-6.1 Terra",
+            "description": "Versatile · Low cost"
+          },
+          {
+            "value": "gpt-6-sol",
+            "name": "GPT-6 Sol",
+            "description": "Powerful · Medium cost"
+          },
+          {
+            "value": "gpt-6-luna",
+            "name": "GPT-6 Luna",
+            "description": "Lightweight · Low cost"
+          },
+          {
+            "value": "gpt-6-astra",
+            "name": "GPT-6 Astra",
+            "description": "Powerful · Very high cost"
+          },
+          {
+            "value": "gpt-5.6-sol",
+            "name": "GPT-5.6 Sol",
+            "description": "Powerful · High cost"
+          },
+          {
+            "value": "gpt-5.6-luna",
+            "name": "GPT-5.6 Luna",
+            "description": "Lightweight · Low cost"
+          },
+          {
+            "value": "gpt-5.3-codex",
+            "name": "GPT-5.3-Codex",
+            "description": "Powerful · Medium cost"
+          },
+          {
+            "value": "mai-code-1.1-flash",
+            "name": "MAI-Code-1.1-Flash",
+            "description": "Lightweight · Low cost"
+          },
+          {
+            "value": "gemini-4-carbon",
+            "name": "Gemini 4 Carbon",
+            "description": "Powerful · Medium cost"
+          },
+          {
+            "value": "gemini-4-argon",
+            "name": "Gemini 4 Argon",
+            "description": "Powerful · Medium cost"
+          },
+          {
+            "value": "gemini-3.8-flash",
+            "name": "Gemini 3.8 Flash",
+            "description": "Versatile · Low cost"
+          },
+          {
+            "value": "grok-4.7",
+            "name": "Grok 4.7",
+            "description": "Versatile · Medium cost"
+          },
+          {
+            "value": "grok-4.6",
+            "name": "Grok 4.6",
+            "description": "Versatile · Medium cost"
+          },
+          {
+            "value": "kimi-k3",
+            "name": "Kimi K3",
+            "description": "Powerful · Medium cost"
+          },
+          {
+            "value": "gemini-4-hydrogen",
+            "name": "Gemini 4 Hydrogen",
+            "description": "Versatile · Medium cost"
+          },
+          {
+            "value": "gemini-4-neon",
+            "name": "Gemini 4 Neon",
+            "description": "Versatile · Medium cost"
+          },
+          {
+            "value": "mai-code-2-flash",
+            "name": "MAI Code 2 Flash",
+            "description": "Lightweight · Low cost"
+          },
+          {
+            "value": "mai-code-2",
+            "name": "MAI Code 2",
+            "description": "Powerful · Low cost"
+          }
+        ],
+        "type": "select",
+        "id": "model",
+        "name": "Model",
+        "description": "The AI model Copilot uses to generate responses.",
+        "category": "model"
+      },
+      {
+        "currentValue": "medium",
+        "options": [
+          {
+            "value": "low",
+            "name": "low",
+            "description": "Minimal reasoning before responding."
+          },
+          {
+            "value": "medium",
+            "name": "medium",
+            "description": "Balanced reasoning and speed."
+          },
+          {
+            "value": "high",
+            "name": "high",
+            "description": "More thorough reasoning; slower responses."
+          },
+          {
+            "value": "xhigh",
+            "name": "xhigh",
+            "description": "Extensive reasoning for the hardest problems."
+          },
+          {
+            "value": "max",
+            "name": "max",
+            "description": "Maximum reasoning; slowest but most thorough."
+          }
+        ],
+        "type": "select",
+        "id": "reasoning_effort",
+        "name": "Reasoning Effort",
+        "description": "How much reasoning the model performs before responding. Higher effort can improve quality at the cost of speed.",
+        "category": "thought_level"
+      },
+      {
+        "currentValue": "off",
+        "options": [
+          {
+            "value": "on",
+            "name": "On",
+            "description": "Automatically approve all tool, path, and URL requests"
+          },
+          {
+            "value": "off",
+            "name": "Off",
+            "description": "Require approval for tool, path, and URL requests"
+          }
+        ],
+        "type": "select",
+        "id": "allow_all",
+        "name": "Allow All",
+        "description": "Controls whether Copilot prompts for approval before using tools, accessing paths, or fetching URLs.",
+        "category": "permissions"
+      }
+    ]
+  ],
+  "updateKinds": {
+    "available_commands_update": 2,
+    "session_info_update": 1,
+    "config_option_update": 1,
+    "usage_update": 1,
+    "agent_message_chunk": 2
+  },
+  "errors": [],
+  "cleanup": {
+    "pid": 3015942,
+    "exitCode": null,
+    "signalCode": null,
+    "killedByClient": true
+  },
+  "finished": true
+}

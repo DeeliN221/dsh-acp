@@ -1,6 +1,8 @@
 # 官方 Copilot ACP → DSH Web 最小原型验收
 
-当前状态：官方网页核心流程在0.1.0已通过；0.1.1最终官方新会话复验尚未通过。Mac默认钥匙串现已锁定（Security.framework只读标志unlocked=false），新CLI返回Authentication required。需要Mac本机正常解锁后复验；未读取、请求或导出密码/凭据。
+最新返工：按用户指示优先切换work WSL现有官方Copilot登录。已实际取回官方CLI1.0.114的initialize/session/new/prompt成功JSON，模型claude-sonnet-5.5，两个chunk合成WORK_ACP_OK、end_turn、无错误。原0.1.1包已同步并校验，真正DSH网页完整验收与非BYOK来源最终核对进行中，不再要求NAS/Mac重新登录。work真实证据见 [探测JSON](evidence/work-official-probe.json)、[包传输校验](evidence/work-bundle-transfer.json)、[远端阶段报告](evidence/REPORT-WORK.md)。下文Mac认证条件是历史记录，不再作为全任务继续的前提。
+
+先前状态：官方网页核心流程在0.1.0已通过；0.1.1最终官方新会话复验尚未通过。Mac默认钥匙串现已锁定（Security.framework只读标志unlocked=false），新CLI返回Authentication required。需要Mac本机正常解锁后复验；未读取、请求或导出密码/凭据。
 
 日期：2026-11-20（Asia/Shanghai）。源码 owner：本 NAS 会话。仓库分支 `feat/copilot-acp-poc`。实现为 **DSH 原生插件面板 + Host ACP client**，不替换核心聊天后端，不自动继承 DSH 工具、记忆或子智能体。
 
