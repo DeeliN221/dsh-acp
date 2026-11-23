@@ -220,7 +220,10 @@ export class AcpAgentDriver {
           }
         } else if (event.type === 'permission_requested') {
           const controller = new AbortController(); approvals.set(event.data.requestId, controller);
-          this.permission(binding, event.data, signal, controller.signal).catch(() => {}).finally(() => { controller.abort(); approvals.delete(event.data.requestId); });
+          this.permission(binding, event.data, signal, controller.signal).catch(error => {
+            finish(error);
+            Promise.resolve(this.dependencies.manager.cancel(request)).catch(() => {});
+          }).finally(() => { controller.abort(); approvals.delete(event.data.requestId); });
         } else if (event.type === 'permission_resolved') approvals.get(event.data.requestId)?.abort();
         else if (event.type === 'turn_finished') finish(null, event.data);
         else if (event.type === 'turn_error' || event.type === 'disconnected') finish(new Error(event.data.message));
@@ -255,7 +258,7 @@ export class AcpAgentDriver {
     const remaining = pending.expiresAt - Date.now(); if (remaining <= 0) return;
     const signal = AbortSignal.any([turnSignal, requestSignal, AbortSignal.timeout(remaining)]);
     const summary = JSON.stringify(pending.toolCall?.rawInput ?? {}).slice(0, 4000);
-    const outcome = await this.ctx.approval.request({ agent: this, toolName: `ACP: ${pending.toolCall?.title ?? 'External tool'}`, reason: summary, signal });
+    const outcome = await this.dependencies.approval.request({ agent: this, toolName: `ACP: ${pending.toolCall?.title ?? 'External tool'}`, reason: summary, signal });
     if (signal.aborted) return;
     const kind = outcome === 'allowed-once' ? 'allow_once' : 'reject_once';
     const optionId = pending.options.find(o => o.kind === kind)?.optionId ?? null;
@@ -271,5 +274,6 @@ export function createAcpDriverProvider(dependencies) {
   for (const name of ['lookupBinding', 'subscribe']) if (typeof dependencies?.[name] !== 'function') throw new Error(`ACP driver requires ${name}`);
   for (const name of ['createScope', 'agentEvents', 'AssistantStreamAccumulator', 'BlockAssembler', 'createAssistantMessage', 'appendPluginRecord']) if (typeof dependencies.runtime?.[name] !== 'function') throw new Error(`ACP driver runtime requires ${name}`);
   if (!dependencies.manager) throw new Error('ACP driver requires manager');
+  if (typeof dependencies.approval?.request !== 'function') throw new Error('ACP driver requires approval service');
   return { create: input => new AcpAgentDriver(input, dependencies) };
 }

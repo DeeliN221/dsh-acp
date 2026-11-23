@@ -31,7 +31,7 @@ export class MainChatAcp extends Service {
   async [Service.init]() {
     await this.manager.ready;
     // Only in-process handles are writable. Persisted ACP mappings remain read-only after restart.
-    const provider = createAcpDriverProvider({manager:this.manager,
+    const provider = createAcpDriverProvider({manager:this.manager, approval:this.ctx.approval,
       lookupBinding:id=>this.bindings.get(id),
       subscribe:(binding, listener)=>{
         const id=binding.dshSessionId;const set=this.listeners.get(id)??new Set();this.listeners.set(id,set);set.add(listener);

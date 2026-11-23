@@ -12,11 +12,11 @@ const message = text => ({ id: randomUUID(), role: 'user', content: [{ type: 'te
 
 // Explicit contract/barrier fixture, not a built DSH Session. It enforces event
 // ordering and projection-before-return, so tests cannot hide inbox or turn races.
-function harness({ bound = true, approval = async () => 'allowed-once', runtime: override } = {}) {
+function harness({ bound = true, approval = async () => 'rejected', runtime: override } = {}) {
   const events = [], live = [], frames = [], listeners = new Set(), calls = [], approvals = [];
   let inbox = { 'next-turn': [], 'next-step': [] }, model = { pending: null, lastUsed: null }, openTurn = null, openStep = null;
   const binding = { id: 'plugin-session', dshSessionId: 'dsh-session', userId: 'alice', device: 'nas', engine: 'copilot', cwd: '/work', modelId: 'claude-real', displayName: 'Claude Real', state: 'idle' };
-  const session = { append(type, data, opts) {
+  const session = { get turnOpen() { return openTurn !== null; }, append(type, data, opts) {
     if (type === 'turn/start') { assert.equal(openTurn, null); openTurn = data.turn; }
     if (type === 'step/start') { assert.equal(openTurn, data.turn); assert.equal(openStep, null); openStep = data.step; }
     if (type === 'step/end') { assert.equal(openStep, data.step); openStep = null; }
@@ -38,8 +38,9 @@ function harness({ bound = true, approval = async () => 'allowed-once', runtime:
     blocks() { return [...this.values.values()]; }
     interruptedBlocks() { return this.blocks(); }
   }
-  const ctx = { approval: { request: async input => { approvals.push(input); return approval(input); } }, agents: { withInitiator: (_agent, fn) => fn() } };
-  const runtime = override ?? { createScope: ctx => ({ ctx }), agentEvents: (_ctx, agent) => ({ emit(name, payload) { live.push({ name, ...payload, agent }); if (name === 'agent/assistant-stream') frames.push(payload.frame); } }),
+  const ctx = { agents: { withInitiator: (_agent, fn) => fn() } };
+  let scopeTarget;
+  const runtime = override ?? { createScope: (ctx, target) => { scopeTarget = target; return { ctx }; }, agentEvents: (_ctx, agent) => ({ emit(name, payload) { live.push({ name, ...payload, agent }); if (name === 'agent/assistant-stream') frames.push(payload.frame); } }),
     AssistantStreamAccumulator: Accumulator, BlockAssembler: Assembler, createAssistantMessage: ({ content, source }) => ({ id: randomUUID(), role: 'assistant', content, source: { kind: 'model', ...source } }),
     appendPluginRecord(session, type, data) { return session.append(type, data).seq; } };
   let active = null, waitForTurnCalls = 0;
@@ -54,10 +55,11 @@ function harness({ bound = true, approval = async () => 'allowed-once', runtime:
   function terminal(data = { stopReason: 'end_turn' }) {
     emit('turn_finished', data); const previous = active; active = null; previous?.resolve();
   }
-  const provider = createAcpDriverProvider({ manager, lookupBinding: () => bound ? binding : undefined, subscribe: (_binding, listener) => { listeners.add(listener); return () => listeners.delete(listener); }, runtime });
+  const approvalService = { request: async input => { approvals.push(input); return approval(input); } };
+  const provider = createAcpDriverProvider({ manager, approval: approvalService, lookupBinding: () => bound ? binding : undefined, subscribe: (_binding, listener) => { listeners.add(listener); return () => listeners.delete(listener); }, runtime });
   const driver = provider.create({ ctx, id: 'dsh-session', options: { execution: 'acp', provider: 'acp:copilot', model: 'claude-real' }, session,
     projections: { inbox: () => inbox, modelSelection: () => model }, lastTurn: 0 });
-  return { driver, events, live, frames, calls, approvals, binding, emit, terminal, listeners, manager, session, get waitForTurnCalls() { return waitForTurnCalls; } };
+  return { driver, events, live, frames, calls, approvals, binding, emit, terminal, listeners, manager, session, scopeTarget, approvalService, get waitForTurnCalls() { return waitForTurnCalls; } };
 }
 async function checkpoint() { for (let i = 0; i < 12; i++) await Promise.resolve(); }
 
@@ -112,8 +114,38 @@ test('cancel aborts approval, calls manager cancel, waits settlement and preserv
   const reply = h.events.find(e => e.type === 'assistant/message').data; assert.equal(reply.interrupted, true); assert.equal(reply.message.content[0].text, 'prefix');
   assert.equal(h.events.at(-1).data.reason.kind, 'aborted'); assert.equal(h.listeners.size, 0);
 });
+test('approval uses the Host-injected service with the scoped ACP agent and an open DSH turn', async () => {
+  let h, request;
+  h = harness({ approval: async input => {
+    request = input;
+    assert.equal(input.agent, h.driver);
+    assert.equal(input.agent, h.scopeTarget);
+    assert.equal(input.agent.session, h.session);
+    assert.equal(input.agent.session.turnOpen, true);
+    assert.equal(h.driver.ctx.approval, undefined, 'the driver scope does not provide the Host approval service');
+    return 'rejected';
+  } });
+  h.driver.followup(message('permission contract')); await checkpoint();
+  h.emit('permission_requested', { requestId: 'request-contract', turnId: 'turn-contract', expiresAt: Date.now() + 5000,
+    toolCall: { title: 'Create', rawInput: { path: '/work/a' } }, options: [{ kind: 'reject_once', optionId: 'no' }] });
+  await checkpoint();
+  assert(request, 'native approval service should receive the permission');
+  assert.equal(h.calls.find(c => c.approve)?.approve.optionId, 'no');
+  h.terminal(); await h.driver.whenIdle();
+});
+test('approval service failure cancels the ACP prompt instead of waiting for permission expiry', async () => {
+  const h = harness({ approval: async () => { throw new Error('approval scope unavailable'); } });
+  h.driver.followup(message('permission failure')); await checkpoint();
+  h.emit('permission_requested', { requestId: 'request-failure', turnId: 'turn-failure', expiresAt: Date.now() + 5000,
+    toolCall: { title: 'Create', rawInput: { path: '/work/a' } }, options: [{ kind: 'allow_once', optionId: 'yes' }] });
+  await h.driver.whenIdle();
+  assert(h.calls.some(c => c.cancel), 'failed approval must cancel the pending ACP request');
+  assert(!h.calls.some(c => c.approve), 'failed approval must never approve a tool call');
+  assert.equal(h.events.at(-1).data.reason.error.message, 'approval scope unavailable');
+});
+
 test('approval maps only allow_once/reject_once and binds real ACP session request and turn', async () => {
-  const h = harness(); h.driver.followup(message('permission')); await checkpoint();
+  const h = harness({ approval: async () => 'allowed-once' }); h.driver.followup(message('permission')); await checkpoint();
   h.emit('permission_requested', { requestId: 'request-real', turnId: 'turn-real', expiresAt: Date.now() + 5000, toolCall: { title: 'Create', rawInput: { x: 1 } }, options: [{ kind: 'allow_once', optionId: 'once' }, { kind: 'allow_always', optionId: 'forever' }] });
   await checkpoint(); const approved = h.calls.find(c => c.approve).approve;
   assert.equal(approved.optionId, 'once'); assert.equal(approved.requestId, 'request-real'); assert.equal(approved.turnId, 'turn-real'); assert.equal(approved.acpSessionId, 'acp-session'); assert.equal(approved.userId, 'alice');
@@ -144,7 +176,7 @@ test('real stdio manager drains two queued driver turns without racing manager i
   t.after(() => manager.close());
   const actual = await manager.create({ userId: 'alice', device: 'nas', dshSessionId: 'dsh-session', engine: 'copilot', cwd });
   const h = harness();
-  const provider = createAcpDriverProvider({ manager, lookupBinding: () => manager.bindings.get(actual.id), runtime: h.driver.runtime,
+  const provider = createAcpDriverProvider({ manager, approval: h.approvalService, lookupBinding: () => manager.bindings.get(actual.id), runtime: h.driver.runtime,
     subscribe: (_binding, listener) => { subscribers.add(listener); return () => subscribers.delete(listener); } });
   const driver = provider.create({ ctx: h.driver.ctx, id: 'dsh-session', session: h.session, options: { execution: 'acp' }, projections: h.driver.projections, lastTurn: 0 });
   driver.followup(message('environment')); driver.followup(message('environment')); await driver.whenIdle();
