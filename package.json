@@ -1,13 +1,14 @@
 {
   "name": "dsh-copilot-acp",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "type": "module",
   "license": "MIT",
-  "main": "./src/host.mjs",
+  "main": "./src/mainchat-host.mjs",
   "exports": {
-    ".": "./src/host.mjs",
+    ".": "./src/mainchat-host.mjs",
     "./client": "./dist/client.js",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./prototype": "./src/host.mjs"
   },
   "files": [
     "src",
@@ -23,10 +24,15 @@
     "build": "node scripts/build.mjs"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "2.8.0"
+    "@agentclientprotocol/sdk": "2.8.0",
+    "zod": "^4.6.7"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.1 <5",
+    "@deepseek-ai/dsh-agent": ">=20261116.1.0",
+    "@deepseek-ai/dsh-llm": ">=20261116.1.0",
+    "@deepseek-ai/dsh-scope": ">=20261116.1.0",
+    "@deepseek-ai/dsh-session": ">=20261116.1.0",
     "react": "^18.2.0"
   },
   "dsh": {
@@ -37,11 +43,9 @@
     "client": {
       "platform": "web",
       "inject": [
-        "@deepseek-ai/dsh-client-ui-layout",
-        "@deepseek-ai/dsh-client-ui-renderer",
-        "@deepseek-ai/dsh-client-ui-sidebar",
-        "@deepseek-ai/dsh-client-ui-slots",
-        "@deepseek-ai/dsh-client-connection"
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-slots"
       ]
     }
   }

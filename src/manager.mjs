@@ -20,9 +20,10 @@ export function subscriptionEnvironment(env = process.env) {
   return out;
 }
 export class CopilotManager {
-  constructor({ workspaceRoot, stateDir, executable = 'copilot', args = ['--acp','--stdio'], permissionTtlMs = 120000, rpcTimeoutMs = 30000, cancelGraceMs = 5000, maxSessions = 8, env } = {}) {
+  constructor({ workspaceRoot, stateDir, executable = 'copilot', args = ['--acp','--stdio'], permissionTtlMs = 120000, rpcTimeoutMs = 30000, cancelGraceMs = 5000, maxSessions = 8, env, onEvent, clientInfo = {name:'dsh-unified-acp',version:'0.2.0'} } = {}) {
     if (!workspaceRoot || !stateDir) throw new Error('workspaceRoot and stateDir must be explicit dedicated directories');
     Object.assign(this, { workspaceRoot: resolve(workspaceRoot), stateDir: resolve(stateDir), executable, args, permissionTtlMs, rpcTimeoutMs, cancelGraceMs, maxSessions });
+    this.onEvent = onEvent; this.clientInfo = clientInfo;
     this.env = subscriptionEnvironment(env); this.sessions = new Map(); this.pending = new Map(); this.writes = Promise.resolve(); this.disposed = false; this.starting = 0;
     this.ready = this.restore();
   }
@@ -42,6 +43,7 @@ export class CopilotManager {
     s.events.push(e);
     // The journal is display evidence only: never replay prompts into a replacement process.
     this.writes = this.writes.then(() => appendFile(join(this.stateDir, 'display.jsonl'), JSON.stringify(e)+'\n', { mode: 0o600 })).catch(e => { s.persistenceError = safeError(e); });
+    if (this.onEvent) { try { this.onEvent(e,s); } catch (error) { if(!s.dead)this.fail(s,new Error('Host projection failed: '+safeError(error))); } }
     return e;
   }
   get(id) { const s = this.sessions.get(id); if (!s) throw new Error('Unknown plugin session'); return s; }
@@ -49,18 +51,21 @@ export class CopilotManager {
     const project = s => ({ id:s.id, acpSessionId:s.acpSessionId, state:s.state, cwd:s.cwd, models:s.models, configOptions:s.configOptions, initialize:s.initialize, persistenceError:s.persistenceError, seq:s.seq, events:s.events, pending:[...this.pending.values()].filter(p=>p.sessionId===s.id).map(({resolve,timer,...p})=>p) });
     return id ? project(this.get(id)) : [...this.sessions.values()].map(s=>({id:s.id,acpSessionId:s.acpSessionId,state:s.state,cwd:s.cwd,seq:s.seq}));
   }
-  async create() {
+  async create({id = randomUUID(), cwd: requestedCwd, metadata} = {}) {
     await this.ready; if (this.disposed) throw new Error('Manager stopped');
+    if(typeof id!=='string'||!/^[-a-zA-Z0-9_]{1,160}$/.test(id))throw new Error('Invalid session identity');
+    if(this.sessions.has(id))throw new Error('Session identity already exists');
     if (this.starting + [...this.sessions.values()].filter(s=>s.process && !s.dead && s.state!=='starting').length >= this.maxSessions) throw new Error('Active session limit reached');
     this.starting++;
-    const id = randomUUID(), cwd = join(this.workspaceRoot,id);
+    const cwd = requestedCwd === undefined ? join(this.workspaceRoot,id) : resolve(requestedCwd);
     let s;
     try {
-      await mkdir(cwd,{mode:0o700});
+      if(requestedCwd === undefined) await mkdir(cwd,{mode:0o700});
       if ((await realpath(cwd)) !== cwd) throw new Error('Workspace symlinks are forbidden');
+      if(this.sessions.has(id))throw new Error('Session identity already exists');
       if (this.disposed) throw new Error('Manager stopped during session startup');
-      s = {id,cwd,state:'starting',events:[],seq:0,turn:null,startupUpdates:[]}; this.sessions.set(id,s);
-      this.emit(s,'session_created',{cwd});
+      s = {id,cwd,metadata,state:'starting',events:[],seq:0,turn:null,startupUpdates:[]}; this.sessions.set(id,s);
+      this.emit(s,'session_created',{cwd,metadata});
       const child = s.process = spawn(this.executable,this.args,{cwd,env:this.env,stdio:['pipe','pipe','pipe']});
       child.stderr.on('data', () => {}); // CLI logs may contain sensitive data; do not persist them.
       child.once('error', e => this.fail(s,e)); child.once('exit',(code,signal)=>this.fail(s,new Error('Copilot process exited: '+code+' '+signal)));
@@ -73,7 +78,7 @@ export class CopilotManager {
       s.connection = app.connect(ndJsonStream(Writable.toWeb(child.stdin),Readable.toWeb(child.stdout)));
       s.connection.closed.then(()=>{ if (!s.dead) this.fail(s,new Error('ACP connection closed')); });
       const signal = () => AbortSignal.timeout(this.rpcTimeoutMs);
-      s.initialize = await s.connection.agent.request('initialize',{protocolVersion:PROTOCOL_VERSION,clientCapabilities:{},clientInfo:{name:'dsh-copilot-acp',version:'0.1.1'}},{signal:signal()});
+      s.initialize = await s.connection.agent.request('initialize',{protocolVersion:PROTOCOL_VERSION,clientCapabilities:{},clientInfo:this.clientInfo},{signal:signal()});
       if(s.dead || this.disposed) throw new Error('Session closed during initialize');
       this.emit(s,'initialized',s.initialize);
       const result = await s.connection.agent.request('session/new',{cwd,mcpServers:[]},{signal:signal()});
