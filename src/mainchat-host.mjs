@@ -64,6 +64,9 @@ export class MainChatAcp extends Service {
       const probe=this.probes.get(event.engine);
       if(probe) { this.probes.delete(event.engine); await this.manager.closeSession({...this.identity,id:probe.id}); }
     }
+    // Discovery probes are internal. Refreshing the catalog for their login failures
+    // would immediately start another probe and loop while an official CLI is signed out.
+    if(event.dshSessionId?.startsWith('discovery-'))return;
     this.ctx.emit('external-agents/catalog-updated');
   }
   async catalog() {
