@@ -1,0 +1,56 @@
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {registerHooks} from 'node:module';
+import {mkdtemp,mkdir} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+// Real Host + real stdio manager/driver. Only the Cordis/core owning shell is
+// a fixture here; the maintained-core driver test separately checks that shell.
+registerHooks({resolve(specifier,context,next){
+ if(['@deepseek-ai/cordis','@deepseek-ai/dsh-session','@deepseek-ai/dsh-agent','@deepseek-ai/dsh-scope','@deepseek-ai/dsh-llm'].includes(specifier))return {url:new URL('./mainchat-core-stub.mjs',import.meta.url).href,shortCircuit:true};
+ return next(specifier,context);
+}});
+const {MainChatAcp}=await import('../src/mainchat-host.mjs');
+const {Service}=await import('./mainchat-core-stub.mjs');
+async function setup(t,{missing=false,auth=false,attachFails=false}={}){
+ const root=await mkdtemp(join(tmpdir(),'acp-host-lifecycle-')),home=join(root,'home'),cwd=join(root,'cwd');await mkdir(home);await mkdir(cwd);
+ const callbacks=new Map(),effects=[],agents=new Map();let provider,refreshes=0;
+ const workspace={sessionIds:['native'],async attachSession(id){if(attachFails)throw Error('attach failed');this.sessionIds.push(id);}};
+ const ctx={logger:{error(){}},effect(fn){effects.push(fn());},on(name,fn){callbacks.set(name,fn);return()=>callbacks.delete(name);},emit(name){if(name==='external-agents/catalog-updated'){refreshes++;if(refreshes<5)queueMicrotask(()=>host.catalog());}},
+ workspaceRegistry:{list:()=>[workspace]},agents:{executionOf:()=> 'acp',get:id=>agents.get(id)?.agent,registerDriver(_name,p){provider=p;return()=>{};},async create(input){
+  const session={header:input.meta,append(type,data){return {type,data,seq:1,time:Date.now()}}};
+  const driver=provider.create({ctx,id:input.sessionId,options:input.agentOptions,session,projections:{inbox:()=>({'next-turn':[],'next-step':[]}),modelSelection:()=>({})},lastTurn:0});
+  let disposal;const handle={agent:driver,dispose(){return disposal??=(async()=>{driver.cancel({kind:'disposed'});await driver.whenIdle();await driver.scope.dispose();agents.delete(input.sessionId);})();}};
+  agents.set(input.sessionId,handle);await input.setup?.(ctx,driver);return handle;
+ }}};
+ const fixture=resolve('test/unified-mock-agent.mjs');
+ const engine=agy=>({home,executable:missing?join(root,'missing'):process.execPath,args:[fixture,...(agy?['--agy']:[]),...(auth?['--unauthenticated']:[])]});
+ const host=new MainChatAcp(ctx,{ownerIdentity:{userId:'alice',device:'work'},homeForIdentity:()=>home,workspaceRoot:join(root,'work'),stateDir:join(root,'state'),engines:{agy:engine(true),copilot:engine(false)}});
+ await host[Service.init]();
+ t.after(async()=>{for(const dispose of effects.reverse())await dispose?.();await host.manager.close();});
+ const native={id:'native',status:'idle',session:{header:{cwd}}};
+ return {host,ctx,agents,native,callbacks,get refreshes(){return refreshes},select:()=>host.selectModel(native,{provider:'acp:copilot',model:'claude-live'})};
+}
+test('archive and owner dispose release exact CLI slots while discovery retains its budget',async t=>{
+ const h=await setup(t);await h.host.catalog();const probe=h.host.probes.get('copilot');assert(probe);
+ const ids=[];for(let i=0;i<7;i++)ids.push((await h.select()).sessionId);
+ await assert.rejects(h.select(),/limit/);assert.equal(h.host.handles.size,7);
+ const untouched=h.host.bindings.get(ids[1]);
+ await h.callbacks.get('workspace/session-archived')({sessionId:'foreign'});assert.equal(h.host.handles.size,7);
+ await h.callbacks.get('workspace/session-archived')({sessionId:ids[0]});assert(!h.host.bindings.has(ids[0]));assert(!h.host.handles.has(ids[0]));
+ assert.equal(h.host.bindings.get(ids[1]),untouched);assert.equal((await h.host.manager.snapshot({...h.host.identity,id:probe.id})).state,'idle');
+ for(let i=0;i<10;i++){const {sessionId}=await h.select();await h.agents.get(sessionId).dispose();assert(!h.host.handles.has(sessionId));assert(!h.host.bindings.has(sessionId));}
+ assert.equal(h.host.handles.size,6);assert.equal(h.refreshes,0);
+});
+test('failed post-publication creation closes its CLI and drops Host handles',async t=>{
+ const h=await setup(t,{attachFails:true});await h.host.catalog();
+ for(let i=0;i<10;i++)await assert.rejects(h.select(),/attach failed/);
+ assert.equal(h.host.handles.size,0);assert.equal(h.host.bindings.size,0);
+ const manager=await h.host.manager.managerFor(h.host.identity,'copilot');assert.equal([...manager.sessions.values()].filter(s=>!s.dead&&s.state!=='archived').length,1);
+});
+for(const scenario of ['missing','auth'])test(scenario+' discovery failure never invalidates its own catalog; explicit retry works',async t=>{
+ const h=await setup(t,{[scenario]:true});const first=await h.host.catalog();assert.equal(first.failures.length,2);
+ await new Promise(resolve=>setTimeout(resolve,30));assert.equal(h.refreshes,0);assert.equal(h.host.manager.bindings.size,2);
+ const next=await h.host.catalog();assert.equal(next.failures.length,2);assert.equal(h.host.manager.bindings.size,4);assert.equal(h.refreshes,0);
+});

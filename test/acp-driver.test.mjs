@@ -12,7 +12,7 @@ const message = text => ({ id: randomUUID(), role: 'user', content: [{ type: 'te
 
 // Explicit contract/barrier fixture, not a built DSH Session. It enforces event
 // ordering and projection-before-return, so tests cannot hide inbox or turn races.
-function harness({ bound = true, approval = async () => 'allowed-once', runtime: override } = {}) {
+function harness({ bound = true, approval = async () => 'allowed-once', runtime: override, releaseBinding } = {}) {
   const events = [], live = [], frames = [], listeners = new Set(), calls = [], approvals = [];
   let inbox = { 'next-turn': [], 'next-step': [] }, model = { pending: null, lastUsed: null }, openTurn = null, openStep = null;
   const binding = { id: 'plugin-session', dshSessionId: 'dsh-session', userId: 'alice', device: 'nas', engine: 'copilot', cwd: '/work', modelId: 'claude-real', displayName: 'Claude Real', state: 'idle' };
@@ -54,7 +54,7 @@ function harness({ bound = true, approval = async () => 'allowed-once', runtime:
   function terminal(data = { stopReason: 'end_turn' }) {
     emit('turn_finished', data); const previous = active; active = null; previous?.resolve();
   }
-  const provider = createAcpDriverProvider({ manager, lookupBinding: () => bound ? binding : undefined, subscribe: (_binding, listener) => { listeners.add(listener); return () => listeners.delete(listener); }, runtime });
+  const provider = createAcpDriverProvider({ manager, releaseBinding, lookupBinding: () => bound ? binding : undefined, subscribe: (_binding, listener) => { listeners.add(listener); return () => listeners.delete(listener); }, runtime });
   const driver = provider.create({ ctx, id: 'dsh-session', options: { execution: 'acp', provider: 'acp:copilot', model: 'claude-real' }, session,
     projections: { inbox: () => inbox, modelSelection: () => model }, lastTurn: 0 });
   return { driver, events, live, frames, calls, approvals, binding, emit, terminal, listeners, manager, session, get waitForTurnCalls() { return waitForTurnCalls; } };
@@ -159,4 +159,21 @@ test('terminal errors commit failed attempt and close step/turn without repeatin
   h.emit('turn_error', { message: 'authentication required' }); h.terminal(); await h.driver.whenIdle();
   assert.equal(h.calls.filter(c => c.text).length, 1); assert(h.events.some(e => e.type === 'assistant/attempt'));
   assert.equal(h.events.at(-1).type, 'turn/end'); assert.equal(h.events.at(-1).data.reason.kind, 'error'); assert.equal(h.listeners.size, 0);
+});
+
+test('disposed cleanup is exact, once-only, awaited, and follows active turn settlement', async () => {
+  const released = [], gate = deferred();
+  const h = harness({ releaseBinding: async binding => { released.push(binding); await gate.promise; } });
+  h.driver.followup(message('dispose')); await checkpoint();
+  h.driver.cancel({kind:'user'}); await h.driver.whenIdle(); assert.equal(released.length, 0);
+  h.driver.followup(message('dispose active')); await checkpoint();
+  h.driver.cancel({kind:'disposed'}); h.driver.cancel({kind:'disposed'});
+  let settled = false; const disposal = h.driver.whenIdle().then(()=>{settled=true;}); await checkpoint();
+  assert.deepEqual(released,[h.binding]); assert.equal(settled,false); assert.equal(h.listeners.size,0);
+  gate.resolve(); await disposal; assert.throws(()=>h.driver.followup(message('late')),/disposed/);
+  assert.equal(h.events.at(-1).type,'turn/end');
+});
+test('readonly archive disposal never closes another live binding',async()=>{
+  let closed=false;const h=harness({bound:false,releaseBinding:async()=>{closed=true;}});
+  h.driver.cancel({kind:'disposed'});await h.driver.whenIdle();assert.equal(closed,false);
 });

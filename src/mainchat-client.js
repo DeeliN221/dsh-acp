@@ -17,7 +17,7 @@ window.__ModuleLoader__.load({id:'dsh-copilot-acp',factory:(require)=>{
     return h('details',{style:{paddingBlock:'8px',overflowWrap:'anywhere'}},h('summary',null,'会话来源与恢复方式'),
       h('p',null,'来源：'+(d.engine==='agy'?'Google Antigravity · Gemini':'GitHub Copilot · Claude')),
       h('p',null,'运行设备：'+d.device),h('p',null,'工作目录：'+d.cwd),h('p',null,'外部会话：'+d.externalSessionId),
-      h('p',null,'刷新重接当前回合。Host 重启后只读归档，请新建会话。'),
+      h('p',null,'刷新重接当前回合。归档将释放外部会话；归档或 Host 重启后仅可读取历史，请新建会话。'),
       d.sourceSessionId?h('p',null,'从另一个会话建立；原引擎的隐藏上下文未迁移。'):null);
   }
   function apply(ctx) {

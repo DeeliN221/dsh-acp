@@ -24,7 +24,7 @@ See `examples/unified.patch.yml` for placeholders. Resolve placeholders before i
 
 The official CLI owns its model, tools and hidden context. The Host accepts plain text; images, files, steering and automatic DSH-context injection are unsupported. A model switch inside one engine waits for its ACP confirmation. Switching engines creates a new DSH session without moving hidden context. Tool requests use one-time approval; no permanent allow is offered.
 
-Browser refresh reconnects to an existing Host process without resending prompts. After Host restart, old external sessions are read-only archives; create a new session to continue. Advertised ACP resume capabilities are not an implemented restart-resume guarantee. The working directory and per-request approval are not an OS sandbox.
+Browser refresh reconnects to an existing Host process without resending prompts. Archiving a session releases its owned CLI and leaves read-only history, including after unarchiving; create a new session to execute again. Ordinary Stop retains the live external context. After Host restart, old external sessions are read-only archives; create a new session to continue. Advertised ACP resume capabilities are not an implemented restart-resume guarantee. The working directory and per-request approval are not an OS sandbox.
 
 The dedicated state directory contains private prompts, replies and tool arguments; do not publish it. CLI stderr is not persisted. Only the owner browser may execute the external Agent; remote principals are rejected by the maintained core.
 

@@ -140,9 +140,20 @@ export class AcpAgentDriver {
   inject() { throw unsupported('automatic DSH context injection'); }
   cancel(cause = { kind: 'user' }, options = {}) {
     try { if (!options.keepInbox && !this.readonly && !this.disposed) { this.wakeRequested = false; this.inbox.clear(); } }
-    finally { if (cause.kind === 'disposed') this.disposed = true; this.abort?.abort(cause); }
+    finally {
+      if (cause.kind === 'disposed') this.disposed = true;
+      this.abort?.abort(cause);
+      if (cause.kind === 'disposed' && !this.disposal) {
+        // Core awaits whenIdle before releasing the scope/persistence writer.
+        // Capture the activity, never recursively await whenIdle from cleanup.
+        this.disposal = this.activityDone.then(async () => {
+          if (!this.readonly && this.binding) await this.dependencies.releaseBinding?.(this.binding);
+        });
+        this.disposal.catch(() => {}); // whenIdle preserves cleanup failures for the owner.
+      }
+    }
   }
-  async whenIdle() { let active; do { await (active = this.activityDone); } while (active !== this.activityDone); }
+  async whenIdle() { let active; do { await (active = this.activityDone); } while (active !== this.activityDone); await this.disposal; }
   runMaintenance(job) {
     if (this.phase !== 'idle') throw new Error(`agent "${this.id}" already has active work`);
     this.abort = new AbortController(); const controller = this.abort;

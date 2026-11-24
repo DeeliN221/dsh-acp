@@ -34,6 +34,7 @@ export class MainChatAcp extends Service {
     // Only in-process handles are writable. Persisted ACP mappings remain read-only after restart.
     const provider = createAcpDriverProvider({manager:this.manager,
       lookupBinding:id=>this.bindings.get(id),
+      releaseBinding:binding=>this.releaseBinding(binding),
       subscribe:(binding, listener)=>{
         const id=binding.dshSessionId;const set=this.listeners.get(id)??new Set();this.listeners.set(id,set);set.add(listener);
         return ()=>{set.delete(listener);if(!set.size)this.listeners.delete(id);};
@@ -41,6 +42,10 @@ export class MainChatAcp extends Service {
       runtime:{createScope,agentEvents,AssistantStreamAccumulator,BlockAssembler,createAssistantMessage,appendPluginRecord},
     });
     this.ctx.effect(()=>this.ctx.agents.registerDriver('acp',provider));
+    this.ctx.on('workspace/session-archived', async ({sessionId}) => {
+      // Only this Host's exact owned handle; detach/tab close is not archival.
+      await this.handles.get(sessionId)?.dispose();
+    });
     this.ctx.effect(()=>async()=>{
       const results=await Promise.allSettled([...this.handles.values()].map(h=>h.dispose()));
       try { await this.manager.close(); } finally {
@@ -49,10 +54,21 @@ export class MainChatAcp extends Service {
       }
     });
   }
+  async releaseBinding(binding) {
+    if(this.bindings.get(binding.dshSessionId)?.id !== binding.id)return;
+    this.bindings.delete(binding.dshSessionId);
+    this.handles.delete(binding.dshSessionId);
+    this.listeners.delete(binding.dshSessionId);
+    await this.manager.closeSession({...this.identity,id:binding.id});
+  }
   async configurationChanged(event) {
     const binding=this.bindings.get(event.dshSessionId);
+    // Discovery failures/close must not invalidate their own catalog request.
+    // Explicit catalog refresh remains the retry path after official login.
+    if(!binding)return;
     if(binding) {
       const snapshot=await this.manager.snapshot({...this.identity,id:binding.id});
+      if(this.bindings.get(event.dshSessionId) !== binding)return;
       Object.assign(binding,snapshot);
       const agent=this.ctx.agents.get(binding.dshSessionId);
       if(agent && snapshot.models.currentModelId) {
@@ -98,7 +114,7 @@ export class MainChatAcp extends Service {
   validatePrompt(agent,request) {
     if(this.ctx.agents.executionOf(agent.session)!=='acp')return;
     const binding=this.bindings.get(agent.id);
-    if(!binding)throw new Error('此会话是 Host 重启后的只读归档，请新建会话');
+    if(!binding)throw new Error('此会话已归档或 Host 已重启，请新建会话');
     if(request.mode==='steer')throw new Error('该引擎当前使用排队发送，请在本回合结束后继续');
     if(!request.content.length || request.content.some(part=>part.type!=='text'))throw new Error('此版本外部 Agent 仅接受文字输入');
   }
@@ -138,10 +154,13 @@ export class MainChatAcp extends Service {
       if(workspace)await workspace.attachSession(sessionId);
       return {selected,sessionId};
     }catch(error){
-      if(created)await created.dispose();
-      if(newPreparedId)await this.manager.closeSession({...this.identity,id:newPreparedId});
+      const cleanup=[];
+      if(created)cleanup.push(Promise.resolve().then(()=>created.dispose()));
+      if(newPreparedId)cleanup.push(Promise.resolve().then(()=>this.manager.closeSession({...this.identity,id:newPreparedId})));
+      await Promise.allSettled(cleanup);
       this.handles.delete(sessionId);
-      this.bindings.delete(sessionId);throw error;
+      this.bindings.delete(sessionId);
+      this.listeners.delete(sessionId);throw error;
     }
   }
 }
