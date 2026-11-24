@@ -1,0 +1,21 @@
+# Replace every placeholder with local, verified values before installation.
+- id: dsh-unified-acp
+  config:
+    workspaceRoot: /absolute/dedicated/acp-workspaces
+    stateDir: /absolute/dedicated/acp-state
+    ownerIdentity:
+      userId: LOCAL_OWNER_ID
+      device: HOST_DEVICE
+    engines:
+      agy:
+        executable: /absolute/path/to/agy
+        args: [acp]
+        home: /absolute/official/cli-home
+        env:
+          PATH: /absolute/node24/bin:/usr/local/bin:/usr/bin:/bin
+      copilot:
+        executable: /absolute/path/to/copilot
+        args: [--acp, --stdio, --no-auto-update, --disable-builtin-mcps, --no-custom-instructions]
+        home: /absolute/official/cli-home
+        env:
+          PATH: /absolute/node24/bin:/usr/local/bin:/usr/bin:/bin

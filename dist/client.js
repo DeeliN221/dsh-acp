@@ -1,40 +1,41 @@
 window.__ModuleLoader__.load({id:'dsh-copilot-acp',factory:(require)=>{
- const React=require('react'), h=React.createElement;
- const ID='dsh-copilot-acp',channel='/copilot-acp';
- const css=".copilot-acp{display:flex;flex-direction:column;min-height:0;height:100%;font:inherit;color:inherit;background:var(--background,transparent)}.copilot-acp *{box-sizing:border-box}.acp-header,.acp-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.acp-header{justify-content:space-between;padding:16px;border-bottom:1px solid var(--border-color,#8886)}.acp-header h2{font-size:18px;margin:0}.copilot-acp button,.copilot-acp select,.copilot-acp textarea{font:inherit;color:inherit;background:var(--background,transparent);border:1px solid var(--border-color,#8888);border-radius:5px;padding:8px;min-height:36px}.copilot-acp button{cursor:pointer}.copilot-acp button:hover{background:#8882}.copilot-acp button:disabled{opacity:.5;cursor:default}.copilot-acp :focus-visible{outline:2px solid var(--color-primary,#438bd1);outline-offset:2px}.acp-session,.acp-compose{padding:12px 16px}.acp-session p{margin:7px 0;overflow-wrap:anywhere;font-size:12px}.acp-session label{display:flex;gap:10px;align-items:center}.acp-session select{flex:1;min-width:0}.acp-log{flex:1;min-height:100px;overflow:auto;padding:0 16px;scrollbar-color:#8888 transparent}.acp-entry{padding:14px 0;border-bottom:1px solid #8883}.acp-entry h3{font-size:13px;margin:0 0 7px;font-weight:600}.acp-entry p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;max-width:72ch}.acp-meta{font-size:12px}.acp-empty{line-height:1.7;margin:24px 0}.acp-compose{border-top:1px solid #8885}.acp-compose label{display:flex;flex-direction:column;gap:8px;font-size:13px}.acp-compose textarea{resize:vertical;width:100%;margin-bottom:10px;caret-color:currentColor}.acp-permission{padding:16px;background:#b68b181c;border-block:1px solid #b68b1880;max-height:40%;overflow:auto}.acp-permission h3{font-size:15px;margin:0 0 10px}.acp-permission pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;max-height:130px;overflow:auto}.acp-error{padding:10px 16px;overflow-wrap:anywhere}.acp-entry-button{display:flex;gap:8px;align-items:center;color:inherit;background:transparent;border:0;padding:8px;cursor:pointer}.copilot-acp ::selection{background:#438bd166}@media(pointer:coarse){.copilot-acp button{min-height:44px}}\n";
- function Icon({size=18}){return h('svg',{width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.7,'aria-hidden':true},h('rect',{x:3,y:5,width:18,height:14,rx:4}),h('path',{d:'M7 10h3v4H7zM14 10h3v4h-3zM9 2v3m6-3v3'}));}
- function Panel({connection}){
-  const [sessions,setSessions]=React.useState([]),[id,setId]=React.useState(''),[state,setState]=React.useState(null),[events,setEvents]=React.useState([]),[text,setText]=React.useState(''),[error,setError]=React.useState(''),[busy,setBusy]=React.useState(false),[connected,setConnected]=React.useState(false),[connectionError,setConnectionError]=React.useState('');
-  const generation=React.useRef(0),selected=React.useRef(''),cursor=React.useRef(0),abort=React.useRef(null),log=React.useRef(null),wasNearBottom=React.useRef(true);
-  const call=async(endpoint,payload,signal)=>{const result=await connection.rpc.call(channel,endpoint,payload,signal);if(!result.ok)throw new Error(result.error.message);return result.value;};
-  const choose=next=>{generation.current++;selected.current=next;cursor.current=0;setEvents([]);setState(null);setId(next);};
-  React.useEffect(()=>{let alive=true;let timer;const controller=new AbortController();abort.current=controller;
-   const tick=async()=>{try{
-    const rows=await call('list',{},controller.signal);if(!alive)return;setSessions(rows);setConnected(true);setConnectionError('');
-    if(!selected.current&&rows.length)choose(rows.at(-1).id);
-    const current=selected.current,version=generation.current;
-    if(current){const snap=await call('snapshot',{id:current,after:cursor.current},controller.signal);if(!alive||selected.current!==current||generation.current!==version)return;
-      setState(snap);if(snap.events.length){cursor.current=snap.seq;setEvents(prev=>[...prev,...snap.events]);}}
-   }catch(e){if(alive){setConnected(false);setConnectionError(e.message);}}finally{if(alive)timer=setTimeout(tick,350);}};tick();return()=>{alive=false;clearTimeout(timer);controller.abort();};
-  },[connection]);
-  React.useEffect(()=>{if(wasNearBottom.current&&log.current)log.current.scrollTop=log.current.scrollHeight;},[events,state?.pending?.length]);
-  const action=async(fn)=>{setBusy(true);setError('');try{await fn();}catch(e){setError(e.message);}finally{setBusy(false);}};
-  const rows=[];for(const e of events){if(e.type==='user_message')rows.push({role:'你',text:e.data.text});else if(e.type==='session_update'){
-   const u=e.data;if(u.sessionUpdate==='agent_message_chunk'&&u.content.type==='text'){if(rows.at(-1)?.role==='Copilot')rows.at(-1).text+=u.content.text;else rows.push({role:'Copilot',text:u.content.text});}
-   else if(u.sessionUpdate==='tool_call'||u.sessionUpdate==='tool_call_update')rows.push({role:'工具',text:(u.title||u.toolCallId)+' · '+(u.status||'更新')});
-  }else if(['turn_error','disconnected'].includes(e.type))rows.push({role:'状态',text:e.data.message});else if(e.type==='turn_finished')rows.push({role:'状态',text:'本轮结束 · '+e.data.stopReason});}
-  const running=['running','cancelling'].includes(state?.state),canSend=connected&&state?.state==='idle'&&!busy;
-  return h('section',{className:'copilot-acp','aria-label':'Copilot ACP 会话'},
-   h('style',null,css),h('header',{className:'acp-header'},h('h2',null,'Copilot'),h('button',{type:'button',disabled:busy||!connected,onClick:()=>action(async()=>{const s=await call('create',{});choose(s.id);})},'新建会话')),
-   h('div',{className:'acp-session'},state?.initialize?.agentInfo?.name?.includes('SYNTHETIC')?h('p',{role:'status'},'模拟 ACP 验证 · 非官方模型回复'):null,h('label',null,'会话',h('select',{value:id,onChange:e=>choose(e.target.value),'aria-label':'选择 Copilot 会话'},h('option',{value:''},'尚无会话'),...sessions.map(s=>h('option',{key:s.id,value:s.id},s.id.slice(0,8)+' · '+s.state)))),h('p',{role:'status'},connected?(state?.state||'已连接'):'连接中断 · 正在重接'),state?.acpSessionId?h('details',null,h('summary',null,'会话详情'),h('p',null,'ACP ID: '+state.acpSessionId),h('p',null,'模型: '+(state.models?.currentModelId||'服务端默认（未报告）')),h('p',null,'测试目录: '+state.cwd),h('p',null,'Host 重启后只读归档，不自动恢复。')):null),
-   h('div',{className:'acp-log',ref:log,onScroll:e=>{const n=e.currentTarget;wasNearBottom.current=n.scrollHeight-n.scrollTop-n.clientHeight<70;}},rows.length?rows.map((r,i)=>h('article',{key:i,className:r.role==='工具'||r.role==='状态'?'acp-entry acp-meta':'acp-entry'},h('h3',null,r.role),h('p',null,r.text))):h('p',{className:'acp-empty'},'新建官方 Copilot 会话后发送消息。工具操作会在此请求你的允许或拒绝。')),
-   ...(state?.pending||[]).map(p=>h('section',{key:p.requestId,className:'acp-permission','aria-label':'工具权限请求'},h('h3',null,'允许这次操作？'),h('p',null,p.toolCall.title||p.toolCall.toolCallId),h('pre',null,JSON.stringify(p.toolCall.rawInput??p.toolCall,null,2)),h('div',{className:'acp-actions'},h('button',{type:'button',disabled:busy||!connected,onClick:()=>action(()=>call('approve',{id,acpSessionId:state.acpSessionId,requestId:p.requestId,turnId:p.turnId,optionId:p.options.find(o=>o.kind==='reject_once')?.optionId??null}))},'拒绝本次'),...p.options.filter(o=>o.kind==='allow_once').map(o=>h('button',{key:o.optionId,type:'button',disabled:busy||!connected,onClick:()=>action(()=>call('approve',{id,acpSessionId:state.acpSessionId,requestId:p.requestId,turnId:p.turnId,optionId:o.optionId}))},'允许本次'))))),
-   (error||connectionError)?h('p',{role:'alert',className:'acp-error'},error||connectionError):null,
-   h('form',{className:'acp-compose',onSubmit:e=>{e.preventDefault();if(!canSend||!text.trim())return;action(async()=>{await call('prompt',{id,text});setText('');});}},h('label',null,'消息',h('textarea',{value:text,onChange:e=>setText(e.target.value),rows:3,maxLength:32000,disabled:!connected||!id,placeholder:'向 Copilot 发送消息…'})),h('div',{className:'acp-actions'},h('button',{type:'submit',disabled:!canSend||!text.trim()},'发送'),h('button',{type:'button',disabled:!connected||!running||busy,onClick:()=>action(()=>call('cancel',{id}))},'取消任务'),h('button',{type:'button',disabled:!connected||!id||busy||state?.state==='archived',onClick:()=>action(()=>call('close',{id}))},'关闭会话'))));
- }
- function apply(ctx){
-  ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key:ID,inject:()=>({connection:ctx.connection})},Panel));
-  ctx.slots.inject('sidebar.panellist',()=>ctx.slots.register({name:'sidebar.panellist',id:ID,order:9,label:()=> 'Copilot'},Icon));
- }
- return {name:ID,inject:['slots','layout','connection'],apply};
+  const React=require('react'),h=React.createElement;
+  const location=context=>context.start?.location??context.matches[0]?.location??{kind:'unresolved'};
+  const node=(context,kind,data)=>({key:context.key,kind,id:context.id,target:'chat',anchorSeq:data.seq,location:location(context),visibility:'visible',data});
+  const status={pending:'等待审批',in_progress:'正在执行',completed:'已完成',failed:'已拒绝或失败'};
+  function Tool({node}) {
+    const {update,engine}=node.data;
+    const diffs=(update.content??[]).filter(c=>c.type==='diff');
+    return h('section',{'aria-label':'工具状态',style:{paddingBlock:'8px',overflowWrap:'anywhere'}},
+      h('details',null,h('summary',null,(update.title||'工具操作')+' · '+(status[update.status]||update.status||'状态更新')),
+        h('p',null,'来源：'+(engine==='agy'?'Google Antigravity':'GitHub Copilot')),
+        update.rawInput?h('pre',{style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}},JSON.stringify(update.rawInput,null,2)):null,
+        ...diffs.map((d,i)=>h('div',{key:i},h('p',null,d.path||'文件变更'),d.oldText!==undefined?h('pre',null,d.oldText):null,h('pre',null,d.newText||'')))));
+  }
+  function Session({node}) {
+    const d=node.data;
+    return h('details',{style:{paddingBlock:'8px',overflowWrap:'anywhere'}},h('summary',null,'会话来源与恢复方式'),
+      h('p',null,'来源：'+(d.engine==='agy'?'Google Antigravity · Gemini':'GitHub Copilot · Claude')),
+      h('p',null,'运行设备：'+d.device),h('p',null,'工作目录：'+d.cwd),h('p',null,'外部会话：'+d.externalSessionId),
+      h('p',null,'刷新重接当前回合。归档将释放外部会话；归档或 Host 重启后仅可读取历史，请新建会话。'),
+      d.sourceSessionId?h('p',null,'从另一个会话建立；原引擎的隐藏上下文未迁移。'):null);
+  }
+  function apply(ctx) {
+    ctx.uiConversation.events.register({kind:'acp-tool',target:'chat',
+      match:event=>event.type==='plugin:acp/tool'&&event.data?.update?.toolCallId?{id:event.data.turn+':'+event.data.update.toolCallId,role:'start'}:null,
+      start:(_context,match)=>({...match.event.data,seq:match.event.seq,time:match.event.time}),
+      update:(context,match)=>({...context.state,...match.event.data,seq:context.state.seq,update:{...context.state.update,...match.event.data.update}}),
+      buildViewNode:context=>context.state?node(context,'acp-tool',context.state):null,
+    });
+    ctx.uiConversation.events.register({kind:'acp-session',target:'chat',
+      match:event=>event.type==='plugin:acp/session-bound'?{id:'binding',role:'start'}:null,
+      start:(_context,match)=>({...match.event.data,seq:match.event.seq,time:match.event.time}),update:context=>context.state,
+      buildViewNode:context=>context.state?node(context,'acp-session',context.state):null,
+    });
+    ctx.slots.inject('conversation.chat.node',function*(){
+      yield ctx.slots.register({name:'conversation.chat.node',key:'acp-tool'},Tool);
+      yield ctx.slots.register({name:'conversation.chat.node',key:'acp-session'},Session);
+    });
+  }
+  return {name:'dsh-unified-acp',inject:['slots','uiConversation'],apply};
 }});
