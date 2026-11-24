@@ -35,6 +35,9 @@ export class MainChatAcp extends Service {
     const provider = createAcpDriverProvider({manager:this.manager,
       lookupBinding:id=>this.bindings.get(id),
       releaseBinding:binding=>this.releaseBinding(binding),
+      // Driver scope belongs to AgentLoop, whose dependencies do not include approval.
+      // Keep service access in this Host's declared context; pass the actual agent unchanged.
+      requestApproval:request=>this.ctx.approval.request(request),
       subscribe:(binding, listener)=>{
         const id=binding.dshSessionId;const set=this.listeners.get(id)??new Set();this.listeners.set(id,set);set.add(listener);
         return ()=>{set.delete(listener);if(!set.size)this.listeners.delete(id);};
