@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { createAcpDriverProvider } from '../src/acp-driver.mjs';
 import { UnifiedManager } from '../src/unified-manager.mjs';
-import { mkdtemp, mkdir } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -12,7 +14,7 @@ const message = text => ({ id: randomUUID(), role: 'user', content: [{ type: 'te
 
 // Explicit contract/barrier fixture, not a built DSH Session. It enforces event
 // ordering and projection-before-return, so tests cannot hide inbox or turn races.
-function harness({ bound = true, approval = async () => 'allowed-once', runtime: override, releaseBinding } = {}) {
+function harness({ bound = true, approval = async () => 'allowed-once', runtime: override, releaseBinding, inputCtx, scopeFactory, requestApproval } = {}) {
   const events = [], live = [], frames = [], listeners = new Set(), calls = [], approvals = [];
   let inbox = { 'next-turn': [], 'next-step': [] }, model = { pending: null, lastUsed: null }, openTurn = null, openStep = null;
   const binding = { id: 'plugin-session', dshSessionId: 'dsh-session', userId: 'alice', device: 'nas', engine: 'copilot', cwd: '/work', modelId: 'claude-real', displayName: 'Claude Real', state: 'idle' };
@@ -38,8 +40,8 @@ function harness({ bound = true, approval = async () => 'allowed-once', runtime:
     blocks() { return [...this.values.values()]; }
     interruptedBlocks() { return this.blocks(); }
   }
-  const ctx = { approval: { request: async input => { approvals.push(input); return approval(input); } }, agents: { withInitiator: (_agent, fn) => fn() } };
-  const runtime = override ?? { createScope: ctx => ({ ctx }), agentEvents: (_ctx, agent) => ({ emit(name, payload) { live.push({ name, ...payload, agent }); if (name === 'agent/assistant-stream') frames.push(payload.frame); } }),
+  const ctx = inputCtx ?? { approval: { request: async input => { approvals.push(input); return approval(input); } }, agents: { withInitiator: (_agent, fn) => fn() } };
+  const runtime = override ?? { createScope: scopeFactory ?? (ctx => ({ ctx })), agentEvents: (_ctx, agent) => ({ emit(name, payload) { live.push({ name, ...payload, agent }); if (name === 'agent/assistant-stream') frames.push(payload.frame); } }),
     AssistantStreamAccumulator: Accumulator, BlockAssembler: Assembler, createAssistantMessage: ({ content, source }) => ({ id: randomUUID(), role: 'assistant', content, source: { kind: 'model', ...source } }),
     appendPluginRecord(session, type, data) { return session.append(type, data).seq; } };
   let active = null, waitForTurnCalls = 0;
@@ -54,7 +56,7 @@ function harness({ bound = true, approval = async () => 'allowed-once', runtime:
   function terminal(data = { stopReason: 'end_turn' }) {
     emit('turn_finished', data); const previous = active; active = null; previous?.resolve();
   }
-  const provider = createAcpDriverProvider({ manager, releaseBinding, lookupBinding: () => bound ? binding : undefined, subscribe: (_binding, listener) => { listeners.add(listener); return () => listeners.delete(listener); }, runtime });
+  const provider = createAcpDriverProvider({ manager, releaseBinding, requestApproval: requestApproval ?? (input => ctx.approval.request(input)), lookupBinding: () => bound ? binding : undefined, subscribe: (_binding, listener) => { listeners.add(listener); return () => listeners.delete(listener); }, runtime });
   const driver = provider.create({ ctx, id: 'dsh-session', options: { execution: 'acp', provider: 'acp:copilot', model: 'claude-real' }, session,
     projections: { inbox: () => inbox, modelSelection: () => model }, lastTurn: 0 });
   return { driver, events, live, frames, calls, approvals, binding, emit, terminal, listeners, manager, session, get waitForTurnCalls() { return waitForTurnCalls; } };
@@ -176,4 +178,88 @@ test('disposed cleanup is exact, once-only, awaited, and follows active turn set
 test('readonly archive disposal never closes another live binding',async()=>{
   let closed=false;const h=harness({bound:false,releaseBinding:async()=>{closed=true;}});
   h.driver.cancel({kind:'disposed'});await h.driver.whenIdle();assert.equal(closed,false);
+});
+
+// Optional real Host dependencies, never copied into the published plugin.
+// DSH_CORE_RUNTIME_ROOT points to an installed maintained DSH runtime root.
+test('real Cordis sibling approval capability reaches the driver without widening its factory scope', {skip:!process.env.DSH_CORE_RUNTIME_ROOT}, async t => {
+  const require = createRequire(join(process.env.DSH_CORE_RUNTIME_ROOT,'package.json'));
+  const {Context} = await import(pathToFileURL(require.resolve('@deepseek-ai/cordis')).href);
+  const {createScope} = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-scope')).href);
+  const root = new Context(); t.after(()=>root.fiber.dispose());
+  root.provide('agents',{withInitiator:(_agent,fn)=>fn()});
+  let asked=0;
+  await root.plugin(function approvalProvider(ctx){ctx.provide('approval',{request:async ({agent})=>{
+    asked++;assert.equal(agent.status,'running');
+    agent.session.append('approval/asked',{id:'real-cordis-ask'});
+    agent.session.append('approval/decided',{id:'real-cordis-ask',outcome:'rejected'});
+    return 'rejected';
+  }});}).await();
+  let requestApproval;
+  await root.plugin({name:'authorized-acp-host',inject:['approval'],apply(ctx){requestApproval=input=>ctx.approval.request(input);}}).await();
+  let h;
+  await root.plugin({name:'agent-factory',inject:['agents'],apply(ctx){h=harness({inputCtx:ctx,scopeFactory:createScope,requestApproval});}}).await();
+  assert.throws(()=>h.driver.ctx.approval,/without inject/);
+  t.after(async()=>{h.driver.cancel({kind:'disposed'});await h.driver.whenIdle();await h.driver.scope.dispose();});
+  h.driver.followup(message('permission'));await checkpoint();
+  h.emit('permission_requested',{requestId:'req',turnId:'acp-turn',expiresAt:Date.now()+10000,toolCall:{title:'Isolated write'},options:[{optionId:'yes',kind:'allow_once'},{optionId:'no',kind:'reject_once'}]});
+  await checkpoint();
+  assert.equal(asked,1,'real sibling approval service must be called, not silently wait until TTL');
+  assert.equal(h.calls.find(c=>c.approve)?.approve.optionId,'no');
+  h.terminal();await h.driver.whenIdle();
+  assert.deepEqual(h.events.filter(e=>e.type.startsWith('approval/')).map(e=>e.type),['approval/asked','approval/decided']);
+});
+
+test('approval bridge failure cancels the pending request and visibly settles exactly one failed turn', async () => {
+  const h=harness({requestApproval:async()=>{throw new Error('Approval bridge unavailable');}});
+  h.driver.followup(message('fail approval'));await checkpoint();
+  h.emit('permission_requested',{requestId:'req',turnId:'acp-turn',expiresAt:Date.now()+120000,toolCall:{title:'Write'},options:[{optionId:'yes',kind:'allow_once'},{optionId:'no',kind:'reject_once'}]});
+  await h.driver.whenIdle();
+  assert.equal(h.calls.filter(c=>c.cancel).length,1);
+  assert.equal(h.calls.filter(c=>c.approve).length,0);
+  assert.equal(h.listeners.size,0);
+  assert.equal(h.events.filter(e=>e.type==='turn/end').length,1);
+  assert.equal(h.events.at(-1).data.reason.kind,'error');
+  assert.match(h.events.at(-1).data.reason.error.message,/Approval bridge unavailable/);
+  h.driver.cancel({kind:'disposed'});await h.driver.whenIdle();
+  assert.equal(h.calls.filter(c=>c.cancel).length,1);
+});
+test('stop while approval is pending invalidates the signal and never approves a late allow',async()=>{
+  const answer=deferred();let asked;
+  const h=harness({requestApproval:input=>{asked=input;return answer.promise;}});
+  h.driver.followup(message('stop pending approval'));await checkpoint();
+  h.emit('permission_requested',{requestId:'req',turnId:'acp-turn',expiresAt:Date.now()+120000,toolCall:{title:'Write'},options:[{optionId:'yes',kind:'allow_once'},{optionId:'no',kind:'reject_once'}]});
+  await checkpoint();assert(asked);h.driver.cancel({kind:'user'});await h.driver.whenIdle();
+  assert(asked.signal.aborted);answer.resolve('allowed-once');await checkpoint();
+  assert.equal(h.calls.filter(c=>c.approve).length,0);assert.equal(h.calls.filter(c=>c.cancel).length,1);
+  assert.equal(h.events.filter(e=>e.type==='turn/end').length,1);assert.equal(h.listeners.size,0);
+});
+
+for(const scenario of ['allow','reject','stop','error'])test('real stdio approval '+scenario+' settles once without pending requests or CLI leaks',{timeout:10000},async t=>{
+ const root=await mkdtemp(join(tmpdir(),'acp-approval-')),home=join(root,'home'),cwd=join(root,'cwd');await mkdir(home);await mkdir(cwd);
+ const events=[],subscribers=new Set(),who={userId:'alice',device:'nas'};
+ const manager=new UnifiedManager({workspaceRoot:join(root,'work'),stateDir:join(root,'state'),homeForIdentity:()=>home,
+  engines:{copilot:{executable:process.execPath,args:[resolve('test/mainchat-mock-agent.mjs')]}},
+  onEvent:event=>{events.push(event);for(const listener of [...subscribers])listener(event);}});
+ t.after(()=>manager.close());
+ const binding=await manager.create({...who,dshSessionId:'dsh-session',engine:'copilot',cwd});
+ const h=harness(),asked=deferred(),answer=deferred();let request;
+ const provider=createAcpDriverProvider({manager,lookupBinding:()=>binding,runtime:h.driver.runtime,
+  releaseBinding:b=>manager.closeSession({...who,id:b.id}),
+  requestApproval:input=>{request=input;asked.resolve();if(scenario==='error')throw Error('Approval bridge failed');return scenario==='stop'?answer.promise:Promise.resolve(scenario==='allow'?'allowed-once':'rejected');},
+  subscribe:(_binding,listener)=>{subscribers.add(listener);return()=>subscribers.delete(listener);}});
+ const driver=provider.create({ctx:h.driver.ctx,id:'dsh-session',session:h.session,options:{execution:'acp'},projections:h.driver.projections,lastTurn:0});
+ driver.followup(message('permission'));await asked.promise;
+ if(scenario==='stop')driver.cancel({kind:'user'});
+ await driver.whenIdle();
+ if(scenario==='stop'){assert(request.signal.aborted);answer.resolve('allowed-once');await checkpoint();}
+ const requested=events.filter(e=>e.type==='permission_requested');const resolved=events.filter(e=>e.type==='permission_resolved');
+ assert.equal(requested.length,1);assert.equal(resolved.length,1);assert.notEqual(resolved[0].data.reason,'expired');
+ assert.equal((await manager.snapshot({...who,id:binding.id})).pending.length,0);assert.equal(subscribers.size,0);
+ assert.equal(h.events.filter(e=>e.type==='turn/end').length,1);
+ assert.equal(h.events.at(-1).data.reason.kind,scenario==='error'?'error':scenario==='stop'?'aborted':'completed');
+ if(scenario==='allow')assert.equal(await readFile(join(cwd,'allowed.txt'),'utf8'),'ACP_APPROVED');else await assert.rejects(readFile(join(cwd,'allowed.txt')),{code:'ENOENT'});
+ driver.cancel({kind:'disposed'});await driver.whenIdle();
+ const engine=await manager.managerFor(who,'copilot');assert.equal(engine.pending.size,0);assert.equal(engine.get(binding.id).dead,true);
+ assert.equal(events.filter(e=>e.type==='permission_resolved').length,1);
 });

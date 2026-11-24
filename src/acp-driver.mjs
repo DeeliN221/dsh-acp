@@ -231,7 +231,13 @@ export class AcpAgentDriver {
           }
         } else if (event.type === 'permission_requested') {
           const controller = new AbortController(); approvals.set(event.data.requestId, controller);
-          this.permission(binding, event.data, signal, controller.signal).catch(() => {}).finally(() => { controller.abort(); approvals.delete(event.data.requestId); });
+          this.permission(binding, event.data, signal, controller.signal).catch(error => {
+            if (ended || signal.aborted || controller.signal.aborted) return;
+            // A broken answerer/bridge must not strand the CLI until permission TTL.
+            // Commit a visible failed turn and cancel the manager's pending requests.
+            finish(error);
+            cancelWork ??= Promise.resolve().then(() => this.dependencies.manager.cancel(request)).catch(() => {});
+          }).finally(() => { controller.abort(); approvals.delete(event.data.requestId); });
         } else if (event.type === 'permission_resolved') approvals.get(event.data.requestId)?.abort();
         else if (event.type === 'turn_finished') finish(null, event.data);
         else if (event.type === 'turn_error' || event.type === 'disconnected') finish(new Error(event.data.message));
@@ -266,7 +272,7 @@ export class AcpAgentDriver {
     const remaining = pending.expiresAt - Date.now(); if (remaining <= 0) return;
     const signal = AbortSignal.any([turnSignal, requestSignal, AbortSignal.timeout(remaining)]);
     const summary = JSON.stringify(pending.toolCall?.rawInput ?? {}).slice(0, 4000);
-    const outcome = await this.ctx.approval.request({ agent: this, toolName: `ACP: ${pending.toolCall?.title ?? 'External tool'}`, reason: summary, signal });
+    const outcome = await this.dependencies.requestApproval({ agent: this, toolName: `ACP: ${pending.toolCall?.title ?? 'External tool'}`, reason: summary, signal });
     if (signal.aborted) return;
     const kind = outcome === 'allowed-once' ? 'allow_once' : 'reject_once';
     const optionId = pending.options.find(o => o.kind === kind)?.optionId ?? null;
