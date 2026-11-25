@@ -15,6 +15,12 @@ const app=agent().onRequest('initialize',()=>({protocolVersion:PROTOCOL_VERSION,
  const s=sessions.get(params.sessionId),text=params.prompt.map(p=>p.type==='text'?p.text:'').join('\n');
  if(text==='auth-expired')throw RequestError.authRequired();
  const update=update=>client.notify('session/update',{sessionId:params.sessionId,update});
+ if(text==='retry'){
+  await update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Info: Response was interrupted due to a server error. Retrying...'}});
+  await update({sessionUpdate:'usage_update',used:24797,size:200000});
+  await update({sessionUpdate:'agent_message_chunk',messageId:'synthetic-recovered',content:{type:'text',text:'SYNTHETIC recovered'}});
+  return {stopReason:'end_turn'};
+ }
  if(text==='wait')return new Promise(resolve=>{s.cancel=()=>resolve({stopReason:'cancelled'});});
  if(text==='permission'){
   const path=join(s.cwd,'allowed.txt');const toolCall={toolCallId:'shared-tool-id',title:'模拟：写入 allowed.txt',kind:'edit',status:'pending',rawInput:{path,content:'ACP_APPROVED'}};
