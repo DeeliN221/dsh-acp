@@ -35,7 +35,7 @@ async function setup(t,{missing=false,auth=false,attachFails=false}={}){
 test('archive and owner dispose release exact CLI slots while discovery retains its budget',async t=>{
  const h=await setup(t);await h.host.catalog();const probe=h.host.probes.get('copilot');assert(probe);
  const ids=[];for(let i=0;i<7;i++)ids.push((await h.select()).sessionId);
- await assert.rejects(h.select(),/limit/);assert.equal(h.host.handles.size,7);
+ await assert.rejects(h.select(),/对话过多/);assert.equal(h.host.handles.size,7);
  const untouched=h.host.bindings.get(ids[1]);
  await h.callbacks.get('workspace/session-archived')({sessionId:'foreign'});assert.equal(h.host.handles.size,7);
  await h.callbacks.get('workspace/session-archived')({sessionId:ids[0]});assert(!h.host.bindings.has(ids[0]));assert(!h.host.handles.has(ids[0]));
@@ -45,7 +45,7 @@ test('archive and owner dispose release exact CLI slots while discovery retains 
 });
 test('failed post-publication creation closes its CLI and drops Host handles',async t=>{
  const h=await setup(t,{attachFails:true});await h.host.catalog();
- for(let i=0;i<10;i++)await assert.rejects(h.select(),/attach failed/);
+ for(let i=0;i<10;i++)await assert.rejects(h.select(),/订阅暂时不可用/);
  assert.equal(h.host.handles.size,0);assert.equal(h.host.bindings.size,0);
  const manager=await h.host.manager.managerFor(h.host.identity,'copilot');assert.equal([...manager.sessions.values()].filter(s=>!s.dead&&s.state!=='archived').length,1);
 });
@@ -53,4 +53,19 @@ for(const scenario of ['missing','auth'])test(scenario+' discovery failure never
  const h=await setup(t,{[scenario]:true});const first=await h.host.catalog();assert.equal(first.failures.length,2);
  await new Promise(resolve=>setTimeout(resolve,30));assert.equal(h.refreshes,0);assert.equal(h.host.manager.bindings.size,2);
  const next=await h.host.catalog();assert.equal(next.failures.length,2);assert.equal(h.host.manager.bindings.size,4);assert.equal(h.refreshes,0);
+});
+
+test('catalog labels describe subscriptions and truthfully disclose new-dialog switches', async t => {
+  const h=await setup(t), catalog=await h.host.catalog();
+  assert.deepEqual(catalog.groups.map(g=>g.name), ['Google Antigravity','GitHub Copilot']);
+  for(const group of catalog.groups) for(const model of group.models) {
+    assert.match(model.description,/切换订阅时新建对话，原对话保留/);
+    assert.doesNotMatch(model.description,/CLI|Host|ACP|外部/);
+  }
+  const {sessionId}=await h.select(); assert.notEqual(sessionId,h.native.id);
+  assert(h.agents.has(sessionId)); assert(h.native.id==='native');
+});
+for(const scenario of ['auth','missing'])test(scenario+' catalog failure uses actionable subscription copy',async t=>{
+ const h=await setup(t,{[scenario]:true}),catalog=await h.host.catalog();
+ for(const failure of catalog.failures){assert.doesNotMatch(failure.message,/CLI|Host|ACP|ENOENT|spawn/);assert.match(failure.message,scenario==='auth'?/需要登录|待登录/:/订阅暂时不可用|连接暂时中断/);}
 });

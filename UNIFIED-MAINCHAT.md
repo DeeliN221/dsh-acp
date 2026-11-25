@@ -13,7 +13,7 @@
 - `src/mainchat-host.mjs`：真实完整Agent service，通过可选核心`externalAgents`贡献目录与真实选择；不注册LLM adapter。
 - `src/acp-driver.mjs`：完整AgentDriver，复用核心writer/publication/disposal，自己驱动ACP与durable inbox；原生DSH模型循环不启动。
 - `src/unified-manager.mjs` / `src/engines.mjs`：固定身份/设备/引擎/cwd和DSH/ACP映射，目录过滤及协议确认。
-- `src/mainchat-client.js` / `dist/client.js`：只向已有主聊天注册工具与来源业务节点，没有独立侧栏面板。实际diff仅在CLI返回时显示。
+- `src/mainchat-client.js` / `dist/client.js`：只向已有主聊天注册工具业务节点，没有独立侧栏面板。实际diff仅在CLI返回时显示。
 - 原`src/host.mjs` / `src/client.js`仅保留历史原型源码；当前默认入口不再加载它们。
 - 需要随附维护fork补丁。只有Agent factory的旧核心不满足契约，缺driver注册接口会激活失败，不能把本bundle单独装进生产旧版本树。
 
@@ -28,3 +28,12 @@
 `node scripts/build.mjs`构建主聊天客户端，`node --test test/*.test.mjs`验证独立模块。stdio fixture只用于协议回归，不能算官方模型验证。`test/mainchat-mock-agent.mjs`仅供隔离主聊天浏览器验收：型号和回答明确包含Synthetic标识，允许文件写入只发生于隔离工作目录。
 
 核心要求为包含439e53fda的维护版0.2.3；具体配置与当前验证范围见README。官方AGY登录由用户完成，模拟测试不计为官方生成。生产安装由部署owner执行。
+
+
+## 2026-11-25 订阅体验候选
+
+主聊天不再插入固定的来源/恢复说明；外部会话映射仍保存在诊断记录中。模型列表保留真实订阅名，并说明跨订阅切换将新建对话、原对话保留。登录、额度、限流、连接和审批失败使用说明问题及下一步的短文案，不向普通用户回显内部协议错误。
+
+Copilot 已证实的固定重试通知仅在完整文本精确匹配、没有 messageId、尚未输出正文且后续收到有 messageId 的正文时，移入 plugin:acp/diagnostic。原始订阅日志仍保留；不重发请求、不新增 toast，也不把这类短暂状态逐条播报。无编号合法正文、带编号引述、用户明确引用、其它引擎以及缺少确认边界的内容保留。
+
+本次没有实现跨执行引擎上下文迁移、服务重启后恢复或自动注入 DSH 工具/记忆/技能。当前仅支持文字；订阅实时余额也未由当前目录契约提供，不能将计费倍率当作余额。隐藏技术说明不代表这些能力已经对齐。工具审批仍逐次请求，允许/拒绝/取消的绑定和失效规则不变。

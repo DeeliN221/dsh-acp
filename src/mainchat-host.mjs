@@ -5,12 +5,13 @@ import { createScope } from '@deepseek-ai/dsh-scope';
 import { AssistantStreamAccumulator, BlockAssembler, createAssistantMessage } from '@deepseek-ai/dsh-llm';
 import { UnifiedManager } from './unified-manager.mjs';
 import { createAcpDriverProvider } from './acp-driver.mjs';
+import { diagnosticMessage, subscriptionFailure } from './subscription-messages.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 const engineFor = provider => ({ 'acp:agy':'agy', 'acp:copilot':'copilot' })[provider];
-const labels = { agy:'Google Antigravity · Gemini', copilot:'GitHub Copilot · Claude' };
+const labels = { agy:'Google Antigravity', copilot:'GitHub Copilot' };
 
 /** Installed as a Host service, with no independent chat panel or LLM adapter. */
 export class MainChatAcp extends Service {
@@ -103,13 +104,13 @@ export class MainChatAcp extends Service {
         if(probe.state!=='idle') {
           this.probes.delete(engine);
           await this.manager.closeSession({...this.identity,id:probe.id});
-          if(probe.state==='login_required')throw new Error('待登录：请在运行此 Host 的设备使用该引擎的官方 CLI 登录后重新加载模型目录');
-          throw new Error('引擎连接已结束，请重新加载模型目录');
+          if(probe.state==='login_required')throw new Error('待登录：请完成此订阅的登录后重新加载模型列表');
+          throw new Error('订阅连接已结束，请重新加载模型列表');
         }
-        const models=probe.models.availableModels.map(m=>({id:m.modelId,name:m.name,description:labels[engine]+' · 官方 CLI 订阅'}));
-        if(!models.length)throw new Error('该引擎尚未报告允许的模型');
+        const models=probe.models.availableModels.map(m=>({id:m.modelId,name:m.name,description:labels[engine]+' 订阅；切换订阅时新建对话，原对话保留'}));
+        if(!models.length)throw new Error('此订阅暂无可用模型，请检查登录与订阅状态');
         groups.push({id:'acp:'+engine,name:labels[engine],models});
-      }catch(error){failures.push({id:'acp:'+engine,name:labels[engine],message:String(error.message).slice(0,600)});}
+      }catch(error){this.ctx.logger.error(diagnosticMessage(error));failures.push({id:'acp:'+engine,name:labels[engine],message:subscriptionFailure(error)});}
     }
     return {groups,failures};
   }
@@ -117,23 +118,25 @@ export class MainChatAcp extends Service {
   validatePrompt(agent,request) {
     if(this.ctx.agents.executionOf(agent.session)!=='acp')return;
     const binding=this.bindings.get(agent.id);
-    if(!binding)throw new Error('此会话已归档或 Host 已重启，请新建会话');
-    if(request.mode==='steer')throw new Error('该引擎当前使用排队发送，请在本回合结束后继续');
-    if(!request.content.length || request.content.some(part=>part.type!=='text'))throw new Error('此版本外部 Agent 仅接受文字输入');
+    if(!binding)throw new Error('此对话已结束连接，历史记录仍保留，请新建对话继续');
+    if(request.mode==='steer')throw new Error('当前订阅使用排队发送，请在本回合结束后继续');
+    if(!request.content.length || request.content.some(part=>part.type!=='text'))throw new Error('此订阅当前仅支持文字输入');
   }
   async selectModel(agent,request) {
     if(agent.status!=='idle')throw new Error('请先停止当前回合再切换模型');
     const engine=engineFor(request.provider);
-    if(!engine)throw new Error('切换到原生模型请新建对话；外部会话保留原引擎和上下文');
-    if(request.reasoningEffort)throw new Error('该引擎尚未报告可切换的思考深度');
+    if(!engine)throw new Error('切换到其他订阅请新建对话；当前对话及上下文仍保留');
+    if(request.reasoningEffort)throw new Error('此模型暂不支持调整思考深度');
     let binding=this.bindings.get(agent.id);
     if(binding && binding.engine===engine) {
       return agent.runMaintenance(async()=>{
-      const confirmed=await this.manager.setModel({...this.identity,id:binding.id,modelId:request.model});
-      Object.assign(binding,confirmed);
-      const selected={execution:'acp',provider:request.provider,model:confirmed.modelId,displayName:confirmed.displayName};
-      agent.session.append('execution/model-confirmed',selected);
-      return {selected};
+        try {
+          const confirmed=await this.manager.setModel({...this.identity,id:binding.id,modelId:request.model});
+          Object.assign(binding,confirmed);
+          const selected={execution:'acp',provider:request.provider,model:confirmed.modelId,displayName:confirmed.displayName};
+          agent.session.append('execution/model-confirmed',selected);
+          return {selected};
+        } catch(error) { this.ctx.logger.error(diagnosticMessage(error)); throw new Error(subscriptionFailure(error)); }
       });
     }
     // A new full Agent owns the chosen engine. No hidden native/other-engine context is copied.
@@ -163,7 +166,7 @@ export class MainChatAcp extends Service {
       await Promise.allSettled(cleanup);
       this.handles.delete(sessionId);
       this.bindings.delete(sessionId);
-      this.listeners.delete(sessionId);throw error;
+      this.listeners.delete(sessionId);this.ctx.logger.error(diagnosticMessage(error));throw new Error(subscriptionFailure(error));
     }
   }
 }

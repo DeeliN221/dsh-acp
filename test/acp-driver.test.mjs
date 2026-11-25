@@ -65,8 +65,8 @@ async function checkpoint() { for (let i = 0; i < 12; i++) await Promise.resolve
 
 test('construction does no I/O and readonly archive never replays pending input', async () => {
   const h = harness({ bound: false }); assert.equal(h.driver.status, 'idle'); assert.equal(h.calls.length, 0); assert.equal(h.events.length, 0); assert.equal(h.listeners.size, 0);
-  assert.throws(() => h.driver.followup(message('do not resend')), /readonly archive/);
-  assert.throws(() => h.driver.steer(message('steer')), /support/); assert.throws(() => h.driver.inject(message('context')), /support/);
+  assert.throws(() => h.driver.followup(message('do not resend')), /仅保留历史记录/);
+  assert.throws(() => h.driver.steer(message('steer')), /暂不支持/); assert.throws(() => h.driver.inject(message('context')), /暂不支持/);
   await h.driver.whenIdle(); assert.equal(h.calls.length, 0);
 });
 test('one user message calls one ACP prompt and commits native stream and turn boundaries', async () => {
@@ -119,7 +119,7 @@ test('approval maps only allow_once/reject_once and binds real ACP session reque
   h.emit('permission_requested', { requestId: 'request-real', turnId: 'turn-real', expiresAt: Date.now() + 5000, toolCall: { title: 'Create', rawInput: { x: 1 } }, options: [{ kind: 'allow_once', optionId: 'once' }, { kind: 'allow_always', optionId: 'forever' }] });
   await checkpoint(); const approved = h.calls.find(c => c.approve).approve;
   assert.equal(approved.optionId, 'once'); assert.equal(approved.requestId, 'request-real'); assert.equal(approved.turnId, 'turn-real'); assert.equal(approved.acpSessionId, 'acp-session'); assert.equal(approved.userId, 'alice');
-  assert.equal(h.approvals[0].toolName, 'ACP: Create'); h.terminal(); await h.driver.whenIdle();
+  assert.equal(h.approvals[0].toolName, 'Create'); h.terminal(); await h.driver.whenIdle();
 });
 test('expired resolved permission is never approved later; tool updates are durable opaque records', async () => {
   const ask = deferred(); const h = harness({ approval: () => ask.promise }); h.driver.followup(message('tool')); await checkpoint();
@@ -130,8 +130,8 @@ test('expired resolved permission is never approved later; tool updates are dura
   h.terminal(); await h.driver.whenIdle();
 });
 test('model selection records only a Host-confirmed binding and never calls model RPC', () => {
-  const h = harness(); assert.throws(() => h.driver.model.select({ provider: 'acp:copilot', model: 'fake' }), /Host-confirmed/);
-  assert.throws(() => h.driver.model.select({ provider: 'copilot', model: 'claude-real' }), /Host-confirmed/);
+  const h = harness(); assert.throws(() => h.driver.model.select({ provider: 'acp:copilot', model: 'fake' }), /模型尚未确认/);
+  assert.throws(() => h.driver.model.select({ provider: 'copilot', model: 'claude-real' }), /模型尚未确认/);
   h.binding.modelId = 'claude-next'; h.binding.displayName = 'Claude Next';
   h.driver.model.select({ provider: 'acp:copilot', model: 'claude-next' });
   assert.equal(h.driver.model.current().model, 'claude-next'); assert.equal(h.events[0].type, 'execution/model-confirmed'); assert.equal(h.calls.length, 0);
@@ -172,7 +172,7 @@ test('disposed cleanup is exact, once-only, awaited, and follows active turn set
   h.driver.cancel({kind:'disposed'}); h.driver.cancel({kind:'disposed'});
   let settled = false; const disposal = h.driver.whenIdle().then(()=>{settled=true;}); await checkpoint();
   assert.deepEqual(released,[h.binding]); assert.equal(settled,false); assert.equal(h.listeners.size,0);
-  gate.resolve(); await disposal; assert.throws(()=>h.driver.followup(message('late')),/disposed/);
+  gate.resolve(); await disposal; assert.throws(()=>h.driver.followup(message('late')),/已结束/);
   assert.equal(h.events.at(-1).type,'turn/end');
 });
 test('readonly archive disposal never closes another live binding',async()=>{
@@ -220,7 +220,8 @@ test('approval bridge failure cancels the pending request and visibly settles ex
   assert.equal(h.listeners.size,0);
   assert.equal(h.events.filter(e=>e.type==='turn/end').length,1);
   assert.equal(h.events.at(-1).data.reason.kind,'error');
-  assert.match(h.events.at(-1).data.reason.error.message,/Approval bridge unavailable/);
+  assert.match(h.events.at(-1).data.reason.error.message,/工具审批暂时不可用/);
+  assert.match(h.events.find(e=>e.type==='plugin:acp/diagnostic').data.message,/Approval bridge unavailable/);
   h.driver.cancel({kind:'disposed'});await h.driver.whenIdle();
   assert.equal(h.calls.filter(c=>c.cancel).length,1);
 });
@@ -262,4 +263,79 @@ for(const scenario of ['allow','reject','stop','error'])test('real stdio approva
  driver.cancel({kind:'disposed'});await driver.whenIdle();
  const engine=await manager.managerFor(who,'copilot');assert.equal(engine.pending.size,0);assert.equal(engine.get(binding.id).dead,true);
  assert.equal(events.filter(e=>e.type==='permission_resolved').length,1);
+});
+
+// Regression source: Copilot's 2026-11-25 ping stream. A no-ID notice was
+// followed by usage metadata and an identified reply, then end_turn.
+const retryNotice = 'Info: Response was interrupted due to a server error. Retrying...';
+const chunk = (text, extra = {}) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text }, ...extra });
+const answerText = h => h.events.filter(e => e.type === 'assistant/message').flatMap(e => e.data.message.content).filter(b => b.type === 'text').map(b => b.text).join('');
+test('Copilot retry notice stays out of live/persisted answer and remains diagnostic evidence', async () => {
+  const h = harness(); h.driver.followup(message('ping')); await checkpoint();
+  h.emit('session_update', chunk(retryNotice));
+  h.emit('session_update', { sessionUpdate: 'usage_update', used: 24797, size: 200000 });
+  assert(!h.frames.some(f => f.chunk?.type === 'text-delta'));
+  h.emit('session_update', chunk('pong ', { messageId: 'reply-real' }));
+  h.emit('session_update', chunk('在线', { messageId: 'reply-real' }));
+  h.terminal(); await h.driver.whenIdle();
+  assert.equal(answerText(h), 'pong 在线');
+  assert(!h.frames.some(f => f.chunk?.text?.includes(retryNotice)));
+  const records = h.events.filter(e => e.type === 'plugin:acp/diagnostic');
+  assert.equal(records.length, 1); assert.equal(records[0].data.kind, 'upstream-retry');
+  assert.equal(records[0].data.update.content.text, retryNotice); assert.equal(records[0].data.nextMessageId, 'reply-real');
+  assert.equal(h.calls.filter(c => c.text).length, 1, 'retry is owned by the subscription, never replayed by DSH');
+  assert.equal(h.events.at(-1).data.reason.kind, 'completed');
+});
+for (const [label, engine, prompt, updates, expected] of [
+  ['legal no-ID text', 'copilot', 'hello', [chunk('Info: useful information'), chunk(' next')], 'Info: useful information next'],
+  ['identified literal notice', 'copilot', 'quote', [chunk(retryNotice, { messageId: 'literal' })], retryNotice],
+  ['quoted user request', 'copilot', 'Repeat this exactly: '+retryNotice, [chunk(retryNotice), chunk(' quoted', { messageId: 'literal' })], retryNotice+' quoted'],
+  ['no identified successor', 'copilot', 'hello', [chunk(retryNotice), chunk(' legitimate no-ID reply')], retryNotice+' legitimate no-ID reply'],
+  ['only candidate then finish', 'copilot', 'hello', [chunk(retryNotice)], retryNotice],
+  ['other engine', 'agy', 'hello', [chunk(retryNotice), chunk(' text', { messageId: 'reply' })], retryNotice+' text'],
+  ['mid-answer literal', 'copilot', 'hello', [chunk('quoted: ', { messageId: 'reply' }), chunk(retryNotice)], 'quoted: '+retryNotice],
+]) test('notice filter preserves '+label, async () => {
+  const h = harness(); h.binding.engine = engine;
+  h.driver.followup(message(prompt)); await checkpoint();
+  for (const update of updates) h.emit('session_update', update);
+  h.terminal(); await h.driver.whenIdle();
+  assert.equal(answerText(h), expected);
+  assert(!h.events.some(e => e.type === 'plugin:acp/diagnostic' && e.data.kind === 'upstream-retry'));
+});
+test('unconfirmed notice is flushed before a tool record without changing permission policy', async () => {
+  const h = harness(); h.driver.followup(message('tool')); await checkpoint();
+  h.emit('session_update', chunk(retryNotice));
+  h.emit('session_update', { sessionUpdate: 'tool_call', toolCallId: 'tool', title: 'Write', status: 'pending' });
+  h.emit('permission_requested', { requestId: 'r', turnId: 't', expiresAt: Date.now()+5000, toolCall: { title: 'Write' }, options: [{ kind: 'allow_once', optionId: 'once' }, { kind: 'allow_always', optionId: 'always' }] });
+  await checkpoint(); assert.equal(h.calls.find(c => c.approve).approve.optionId, 'once');
+  assert.equal(h.approvals[0].toolName, 'Write');
+  h.terminal(); await h.driver.whenIdle(); assert.equal(answerText(h), retryNotice);
+});
+test('real stdio retry stream keeps diagnostic and answer separate end to end', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'acp-retry-')), home = join(root, 'home'), cwd = join(root, 'cwd'); await mkdir(home); await mkdir(cwd);
+  const subscribers = new Set(), records = [];
+  const manager = new UnifiedManager({ workspaceRoot: join(root,'work'), stateDir: join(root,'state'), homeForIdentity: () => home,
+    engines: { copilot: { executable: process.execPath, args: [resolve('test/mainchat-mock-agent.mjs')] } },
+    onEvent: event => { records.push(event); for (const listener of [...subscribers]) listener(event); } });
+  t.after(() => manager.close());
+  const binding = await manager.create({ userId:'alice', device:'nas', dshSessionId:'dsh-session', engine:'copilot', cwd });
+  const h = harness();
+  const provider = createAcpDriverProvider({ manager, lookupBinding:()=>binding, runtime:h.driver.runtime,
+    subscribe:(_binding, listener)=>{subscribers.add(listener);return()=>subscribers.delete(listener);} });
+  const driver = provider.create({ctx:h.driver.ctx,id:'dsh-session',session:h.session,options:{execution:'acp'},projections:h.driver.projections,lastTurn:0});
+  driver.followup(message('retry')); await driver.whenIdle();
+  assert.equal(answerText(h),'SYNTHETIC recovered');
+  assert.equal(records.filter(e=>e.type==='session_update'&&e.data.content?.text===retryNotice).length,1);
+  assert.equal(h.events.filter(e=>e.type==='plugin:acp/diagnostic'&&e.data.kind==='upstream-retry').length,1);
+  assert.equal(records.filter(e=>e.type==='user_message').length,1); assert.equal(subscribers.size,0);
+});
+
+test('actionable model mismatch survives durable turn failure and live error publication', async () => {
+  const h=harness();h.driver.model.select({execution:'acp',provider:'acp:copilot',model:'claude-real'});
+  h.binding.modelId='claude-changed';h.driver.followup(message('keep actionable hint'));await h.driver.whenIdle();
+  const expected='模型选择尚未同步，请重新选择后再发送。';
+  assert.equal(h.events.at(-1).data.reason.error.message,expected);
+  assert.equal(h.live.find(e=>e.name==='agent/error').error.message,expected);
+  assert.equal(h.events.find(e=>e.type==='plugin:acp/diagnostic').data.message,expected);
+  assert.equal(h.calls.filter(c=>c.text).length,0,'a rejected model binding must never send a request');
 });
