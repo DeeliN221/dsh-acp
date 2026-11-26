@@ -173,7 +173,7 @@ export class MainChatAcp extends Service {
           if(probe.state==='login_required')throw new Error('待登录：请完成此订阅的登录后重新加载模型列表');
           throw new Error('订阅连接已结束，请重新加载模型列表');
         }
-        const models=probe.models.availableModels.map(m=>({id:m.modelId,name:m.name,description:labels[engine]+' 订阅；切换订阅时新建对话，原对话保留'}));
+        const models=probe.models.availableModels.map(m=>({id:m.modelId,name:m.name,description:labels[engine]+' 订阅；切换引擎时新建会话，仅保留可见历史，新引擎不继承上下文'}));
         if(!models.length)throw new Error('此订阅暂无可用模型，请检查登录与订阅状态');
         groups.push({id:'acp:'+engine,name:labels[engine],models});
       }catch(error){this.ctx.logger.error(diagnosticMessage(error));failures.push({id:'acp:'+engine,name:labels[engine],message:subscriptionFailure(error)});}

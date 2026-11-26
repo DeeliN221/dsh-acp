@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
-import {mkdtemp,mkdir} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 // Real Host + real stdio manager/driver. Only the Cordis/core owning shell is
@@ -15,13 +15,15 @@ const {MainChatAcp}=await import('../src/mainchat-host.mjs');
 const {Service}=await import('./mainchat-core-stub.mjs');
 async function setup(t,{missing=false,auth=false,attachFails=false}={}){
  const root=await mkdtemp(join(tmpdir(),'acp-host-lifecycle-')),home=join(root,'home'),cwd=join(root,'cwd');await mkdir(home);await mkdir(cwd);
- const callbacks=new Map(),effects=[],agents=new Map();let provider,refreshes=0;
+ const callbacks=new Map(),effects=[],agents=new Map(),createdInputs=[];let provider,refreshes=0;
  const workspace={sessionIds:['native'],async attachSession(id){if(attachFails)throw Error('attach failed');this.sessionIds.push(id);}};
  const ctx={logger:{error(){}},effect(fn){effects.push(fn());},on(name,fn){callbacks.set(name,fn);return()=>callbacks.delete(name);},emit(name){if(name==='external-agents/catalog-updated'){refreshes++;if(refreshes<5)queueMicrotask(()=>host.catalog());}},
  sessionProjections:{async register(){return {stateOf:()=>({approval:null,sandbox:null})};}},llm:{register(){return ()=>{};}},workspaceRegistry:{list:()=>[workspace]},agents:{executionOf:()=> 'acp',get:id=>agents.get(id)?.agent,registerDriver(_name,p){provider=p;return()=>{};},async create(input){
-  const session={header:input.meta,append(type,data){return {type,data,seq:1,time:Date.now()}}};
-  const driver=provider.create({ctx,id:input.sessionId,options:input.agentOptions,session,projections:{inbox:()=>({'next-turn':[],'next-step':[]}),modelSelection:()=>({})},lastTurn:0});
-  let disposal;const handle={agent:driver,dispose(){return disposal??=(async()=>{driver.cancel({kind:'disposed'});await driver.whenIdle();await driver.scope.dispose();agents.delete(input.sessionId);})();}};
+  createdInputs.push(input);
+  const inboxState={'next-turn':[],'next-step':[]};
+  const session={header:input.meta,events:[],append(type,data){const event={type,data,seq:session.events.length+1,time:Date.now()};session.events.push(event);if(type==='agent/inbox/spliced')inboxState[data.target]=inboxState[data.target].toSpliced(data.start,data.removedCount??0,...structuredClone(data.inserted));return event;}};
+  const driver=provider.create({ctx,id:input.sessionId,options:input.agentOptions,session,projections:{inbox:()=>inboxState,modelSelection:()=>({})},lastTurn:0});
+  let disposal;const handle={agent:driver,events:session.events,dispose(){return disposal??=(async()=>{driver.cancel({kind:'disposed'});await driver.whenIdle();await driver.scope.dispose();agents.delete(input.sessionId);})();}};
   agents.set(input.sessionId,handle);await input.setup?.(ctx,driver);return handle;
  }}};
  const fixture=resolve('test/unified-mock-agent.mjs');
@@ -30,7 +32,7 @@ async function setup(t,{missing=false,auth=false,attachFails=false}={}){
  await host[Service.init]();
  t.after(async()=>{for(const dispose of effects.reverse())await dispose?.();await host.manager.close();});
  const native={id:'native',status:'idle',session:{header:{cwd}}};
- return {host,ctx,agents,native,callbacks,get refreshes(){return refreshes},select:()=>host.selectModel(native,{provider:'acp:copilot',model:'claude-live'})};
+ return {host,ctx,agents,native,cwd,createdInputs,callbacks,get refreshes(){return refreshes},select:()=>host.selectModel(native,{provider:'acp:copilot',model:'claude-live'})};
 }
 test('archive and owner dispose release exact CLI slots while discovery retains its budget',async t=>{
  const h=await setup(t);await h.host.catalog();const probe=h.host.probes.get('copilot');assert(probe);
@@ -59,7 +61,7 @@ test('catalog labels describe subscriptions and truthfully disclose new-dialog s
   const h=await setup(t), catalog=await h.host.catalog();
   assert.deepEqual(catalog.groups.map(g=>g.name), ['Google Antigravity','GitHub Copilot']);
   for(const group of catalog.groups) for(const model of group.models) {
-    assert.match(model.description,/切换订阅时新建对话，原对话保留/);
+    assert.match(model.description,/新建会话.*仅保留可见历史.*不继承上下文/);
     assert.doesNotMatch(model.description,/CLI|Host|ACP|外部/);
   }
   const {sessionId}=await h.select(); assert.notEqual(sessionId,h.native.id);
@@ -94,4 +96,39 @@ test('selecting a native model from a subscription Session continues in a new na
   assert.equal(created.agentOptions.execution, undefined, 'the new Session is native, not ACP');
   assert.equal(created.agentOptions.model, 'deepseek-v4-pro');
   assert.equal(created.agentOptions.reasoningEffort, 'max');
+});
+
+test('cross-engine continuation seeds visible DSH history but the new upstream session receives no old context', async t => {
+  const h = await setup(t); await h.host.catalog();
+  const first = await h.select();
+  const agentA = h.agents.get(first.sessionId).agent;
+  agentA.session.snapshotEvents = () => [
+    { type: 'execution/bound', data: { execution: 'acp' } },
+    { type: 'plugin:acp/session-bound', data: { engine: 'copilot' } },
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'user/message', data: { id: 'u1', role: 'user', content: [{ type: 'text', text: 'ORIGINAL-CONTEXT' }] } },
+    { type: 'assistant/message', data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'ANSWER' }] } } },
+    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  ];
+  const next = await h.host.selectModel(agentA, { provider: 'acp:agy', model: 'gemini-live' });
+  const created = h.createdInputs.at(-1);
+  assert.equal(created.meta.parentSession, first.sessionId);
+  assert.equal(created.meta.isSeeded, true);
+  assert.ok(created.inheritedEventCount >= 3, 'visible turn events are seeded into the new DSH Session');
+  assert.match(JSON.stringify(created.seed), /ORIGINAL-CONTEXT/, 'the new DSH Session carries the visible history');
+  // The old Session is neither archived nor made read-only by the switch.
+  assert.ok(h.host.handles.has(first.sessionId));
+  assert.ok(h.host.bindings.has(first.sessionId));
+  assert.equal(agentA.status, 'idle');
+  // The new upstream ACP session starts with an empty context: only the new
+  // message reaches the CLI, never the inherited history.
+  const handleB = h.agents.get(next.sessionId); const agentB = handleB.agent;
+  agentB.followup({ id: 'u2', role: 'user', content: [{ type: 'text', text: 'NEW-ONLY' }], source: { kind: 'user' } });
+  await agentB.whenIdle();
+  assert.ok(handleB.events.some(e=>e.type==='turn/start'), 'new ACP turn started: '+JSON.stringify(handleB.events.slice(-5)));
+  assert.equal(handleB.events.at(-1)?.data?.reason?.kind, 'completed', 'new ACP turn settled: '+JSON.stringify(handleB.events.slice(-8)));
+  const bindingB = h.host.bindings.get(next.sessionId);
+  const rows = (await readFile(`${h.cwd}/received-prompts.log`, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  const prompts = rows.filter(row => row.sessionId === bindingB.acpSessionId).map(row => row.text);
+  assert.deepEqual(prompts, ['NEW-ONLY'], 'upstream context is not fabricated from the visible history');
 });

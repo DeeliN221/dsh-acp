@@ -12,7 +12,23 @@ export const IMAGE_MEDIA_TYPES = Object.freeze(['image/png', 'image/jpeg', 'imag
  * request racing the renewal window fails once with 401 and the next succeeds.
  * Matched against the redacted diagnostic text only.
  */
-const CREDENTIAL_FAILURE = /\b401\b|unauthori[sz]ed|unauthenticated|auth(?:entication)?[^.]{0,24}expir|token[^.]{0,24}expir|credential[^.]{0,24}expir/i;
+const AUTHN_REQUIRED = /authentication (?:is )?required|login required|not authenticated|invalid authentication|待登录|需要登录/i;
+const AUTH_CONTEXT = /unauthori[sz]ed|unauthenticated|access token|bearer|credential|authentication failed|auth(?:entication)? (?:error|failed)|(?:token|credential|auth(?:entication)?)[^.]{0,32}expir/i;
+/**
+ * Whether one engine error is the transient credential-renewal race that is
+ * safe to retry. Login-required errors are excluded first, and a bare `401`
+ * outside an authentication context (a file name, a tool exit code) is not an
+ * auth failure. Callers additionally require the failed attempt to have produced
+ * no output and no tool call, because a retry replays the whole prompt.
+ * @param {unknown} message - redacted diagnostic text.
+ * @returns {boolean} true only for a clearly credential-renewal failure.
+ */
+export function isCredentialRenewalFailure(message) {
+  const text = String(message ?? '');
+  if (!text || AUTHN_REQUIRED.test(text)) return false;
+  if (/(?:^|[^0-9])401(?:[^0-9]|$)/.test(text)) return AUTH_CONTEXT.test(text);
+  return /(?:token|credential|auth(?:entication)?)[^.]{0,32}(?:expir(?:ed|y|ation)?|renew)/i.test(text);
+}
 
 const clone = value => structuredClone(value);
 const unsupported = _feature => new Error('当前订阅暂不支持此操作，请在本回合结束后发送普通消息。');
@@ -479,6 +495,9 @@ export class AcpAgentDriver {
   }
   inject() { throw unsupported('automatic DSH context injection'); }
   cancel(cause = { kind: 'user' }, options = {}) {
+    // A user stop while an interrupted turn waits to be resent must win: clearing
+    // the pending steer prevents the wake loop from issuing another prompt.
+    this.steerRequest = null;
     try { if (!options.keepInbox && !this.readonly && !this.disposed) { this.wakeRequested = false; this.inbox.clear(); } }
     finally {
       if (cause.kind === 'disposed') this.disposed = true;
@@ -584,7 +603,11 @@ export class AcpAgentDriver {
     const seenCalls = new Set(), settledCalls = new Set();
     const promptText = prompt.filter(block => block.type === 'text').map(block => block.text).join('\n');
     let attempts = 0;
+    // A retry replays the prompt. It is only safe when the failed attempt produced
+    // no visible output and no tool call, because either one can be a side effect.
+    const attemptSafety = { tool: false, output: false };
     const runAttempt = async () => {
+      attemptSafety.tool = false; attemptSafety.output = false;
       const terminal = Promise.withResolvers(); const approvals = new Map(); let ended = false, promptStarted = false, cancelWork;
       // Copilot emits this exact service notice without a messageId, then starts
       // its actual reply with an identified chunk. Buffer until that boundary is
@@ -592,7 +615,7 @@ export class AcpAgentDriver {
       const pendingNotices = []; let hasReplyText = false;
       const current = () => steps.live;
       const flushNotices = () => {
-        for (const update of pendingNotices.splice(0)) { steps.ensureTextStep(); current()?.text('text', update.content.text); }
+        for (const update of pendingNotices.splice(0)) { steps.ensureTextStep(); current()?.text('text', update.content.text); attemptSafety.output = true; }
       };
       const writeText = update => {
         const candidate = binding.engine === 'copilot' && !hasReplyText &&
@@ -605,7 +628,7 @@ export class AcpAgentDriver {
           });
         } else flushNotices();
         if (update.content.text.length) hasReplyText = true;
-        steps.ensureTextStep(); current()?.text('text', update.content.text);
+        steps.ensureTextStep(); current()?.text('text', update.content.text); attemptSafety.output = true;
       };
       const finish = (error, result) => { if (ended) return; flushNotices(); ended = true; for (const c of approvals.values()) c.abort(); error ? terminal.reject(error) : terminal.resolve(result); };
       const stop = this.dependencies.subscribe(binding, event => {
@@ -615,14 +638,16 @@ export class AcpAgentDriver {
             const update = event.data;
             if (['agent_message_chunk', 'agent_thought_chunk'].includes(update.sessionUpdate) && update.content?.type === 'text') {
               if (update.sessionUpdate === 'agent_message_chunk') writeText(update);
-              else { flushNotices(); steps.ensureTextStep(); current()?.text('reasoning', update.content.text); }
+              else { flushNotices(); steps.ensureTextStep(); current()?.text('reasoning', update.content.text); attemptSafety.output = true; }
             } else if (update.sessionUpdate === 'tool_call') {
+              attemptSafety.tool = true;
               flushNotices();
               // A tool call ends the text that introduced it; the row opens in the
               // next step so replay interleaves exactly like a native turn.
               steps.split();
               steps.toolCall(update, seenCalls);
             } else if (update.sessionUpdate === 'tool_call_update') {
+              attemptSafety.tool = true;
               flushNotices();
               if (isSettledToolCall(update)) steps.toolResult(update, settledCalls);
             } else if (update.sessionUpdate === 'usage_update') {
@@ -681,9 +706,18 @@ export class AcpAgentDriver {
         return await runAttempt();
       } catch (error) {
         // A credential renewal window fails the first request with 401; the CLI
-        // refreshes on its own and the next request succeeds. Retry exactly once
-        // and keep the reason in diagnostics, which never carries credentials.
-        if (attempts > 0 || signal.aborted || !CREDENTIAL_FAILURE.test(diagnosticMessage(error))) throw error;
+        // refreshes on its own and the next request succeeds. Retry exactly once,
+        // only for a clear auth-renewal error and only when the failed attempt had
+        // no output and no tool call: replaying after either can duplicate effects.
+        const message = diagnosticMessage(error);
+        const safe = !attemptSafety.tool && !attemptSafety.output;
+        if (attempts > 0 || signal.aborted || !isCredentialRenewalFailure(message) || !safe) {
+          if (!safe) this.runtime.appendPluginRecord(this.session, 'plugin:acp/diagnostic', {
+            turn: steps.turn, step: steps.step, engine: binding.engine, kind: 'credential-retry-skipped',
+            reason: attemptSafety.tool ? 'tool-effect' : 'visible-output', message,
+          });
+          throw error;
+        }
         attempts += 1;
         this.runtime.appendPluginRecord(this.session, 'plugin:acp/diagnostic', {
           turn: steps.turn, step: steps.step, engine: binding.engine, kind: 'credential-retry', message: diagnosticMessage(error),

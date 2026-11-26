@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { createAcpDriverProvider, validatePromptContent } from '../src/acp-driver.mjs';
+import { createAcpDriverProvider, isCredentialRenewalFailure, validatePromptContent } from '../src/acp-driver.mjs';
 import { registerHooks } from 'node:module';
 import { UnifiedManager } from '../src/unified-manager.mjs';
 import { mkdtemp, mkdir, readFile } from 'node:fs/promises';
@@ -501,4 +501,62 @@ test('subscription exact-model metadata advertises no catalog membership but dec
   windows.set('copilot', 200000);
   assert.equal((await metadata.resolveModel('acp:copilot', 'claude-sonnet-5.5')).context.contextWindow, 200000);
   await assert.rejects(async () => { for await (const _chunk of metadata.stream({})) { /* unused */ } }, /外部 CLI/);
+});
+
+test('credential retry matching excludes login-required and bare 401 text', () => {
+  for (const [message, expected] of [
+    ['401 UNAUTHORIZED: access token expired', true],
+    ['HTTP 401: bearer token invalid', true],
+    ['access token expired', true],
+    ['authentication required', false],
+    ['401 authentication required', false],
+    ['需要登录', false],
+    ['待登录', false],
+    ['tool exited with code 401', false],
+    ['file /tmp/401.png is missing', false],
+    ['unauthorized', false],
+  ]) assert.equal(isCredentialRenewalFailure(message), expected, message);
+});
+
+test('a 401 after a tool call is not retried because replay would duplicate its effect', async () => {
+  const h = harness();
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('write once'));
+  await checkpoint();
+  h.emit('session_update', { sessionUpdate: 'tool_call', toolCallId: 'c1', title: 'Write', kind: 'write', status: 'pending', rawInput: { path: '/work/a', content: 'x' } });
+  await checkpoint();
+  h.emit('turn_error', { message: '401 UNAUTHORIZED: access token expired' });
+  await h.driver.whenIdle();
+  assert.equal(h.calls.filter(c => c.text).length, 1, 'the prompt is never replayed after a tool call');
+  assert.equal(h.events.at(-1).data.reason.kind, 'error');
+  const skip = h.events.find(e => e.type === 'plugin:acp/diagnostic' && e.data.kind === 'credential-retry-skipped');
+  assert.equal(skip.data.reason, 'tool-effect');
+});
+
+test('a 401 after visible output is not retried', async () => {
+  const h = harness();
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('partial answer'));
+  await checkpoint();
+  h.emit('session_update', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial' } });
+  h.emit('turn_error', { message: '401 UNAUTHORIZED: access token expired' });
+  await h.driver.whenIdle();
+  assert.equal(h.calls.filter(c => c.text).length, 1);
+  const skip = h.events.find(e => e.type === 'plugin:acp/diagnostic' && e.data.kind === 'credential-retry-skipped');
+  assert.equal(skip.data.reason, 'visible-output');
+  assert.equal(h.events.at(-1).data.reason.kind, 'error');
+});
+
+test('a user stop after steering clears the pending merged resend', async () => {
+  const h = harness();
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('original'));
+  await checkpoint();
+  h.driver.steer(message('interrupt'));
+  h.driver.cancel({ kind: 'user' });
+  await settle();
+  await h.driver.whenIdle();
+  assert.equal(h.calls.filter(c => c.text).length, 1, 'no merged prompt is issued after the user stopped');
+  assert.equal(h.events.filter(e => e.type === 'turn/end').length, 1);
+  assert.equal(h.events.at(-1).data.reason.kind, 'aborted');
 });
