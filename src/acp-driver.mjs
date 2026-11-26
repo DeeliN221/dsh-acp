@@ -21,13 +21,13 @@ const AUTH_CONTEXT = /unauthori[sz]ed|unauthenticated|access token|bearer|creden
  * auth failure. Callers additionally require the failed attempt to have produced
  * no output and no tool call, because a retry replays the whole prompt.
  * @param {unknown} message - redacted diagnostic text.
- * @returns {boolean} true only for a clearly credential-renewal failure.
+ * @returns {boolean} true only for a real 401 in an authentication context; a bare
+ *   token-expiry phrase without the status is not retried.
  */
 export function isCredentialRenewalFailure(message) {
   const text = String(message ?? '');
   if (!text || AUTHN_REQUIRED.test(text)) return false;
-  if (/(?:^|[^0-9])401(?:[^0-9]|$)/.test(text)) return AUTH_CONTEXT.test(text);
-  return /(?:token|credential|auth(?:entication)?)[^.]{0,32}(?:expir(?:ed|y|ation)?|renew)/i.test(text);
+  return /(?:^|[^0-9])401(?:[^0-9]|$)/.test(text) && AUTH_CONTEXT.test(text);
 }
 
 const clone = value => structuredClone(value);
@@ -423,7 +423,7 @@ export class AcpAgentDriver {
     this.projections = input.projections;
     this.inbox = new AcpInbox(input.projections.inbox, this.session, this.dispatch, () => this.assertWritable());
     this.lastTurn = input.lastTurn; this.phase = 'idle'; this.activityDone = Promise.resolve(); this.revision = 0;
-    this.steerRequest = null; this.turnMessage = null;
+    this.steerRequest = null; this.turnMessage = null; this.turnHadTool = false;
     this.binding = dependencies.lookupBinding(input.id);
     this.readonly = !this.binding || this.binding.readonly || this.binding.state === 'archived';
     this.disposed = false;
@@ -535,9 +535,12 @@ export class AcpAgentDriver {
           const steer = this.steerRequest;
           this.steerRequest = null;
           if (steer) {
-            // One resend per interruption: the cancelled turn already kept its
-            // partial output, so the merged instruction starts a fresh turn.
-            this.inbox.prepend('next-turn', mergedSteer(steer.message, this.turnMessage));
+            // One resend per interruption. After a tool call the original
+            // instruction is NOT replayed: it may have produced side effects.
+            if (this.turnHadTool) this.runtime.appendPluginRecord(this.session, 'plugin:acp/diagnostic', {
+              turn: this.lastTurn, step: 1, engine: this.binding?.engine, kind: 'steer-replay-skipped', reason: 'tool-effect',
+            });
+            this.inbox.prepend('next-turn', mergedSteer(steer.message, this.turnHadTool ? null : this.turnMessage));
             this.abort = new AbortController();
             continue;
           }
@@ -556,6 +559,7 @@ export class AcpAgentDriver {
     Promise.resolve(work).catch(error => { this.dispatch.emit('agent/error', { turn: this.lastTurn, step: 0, error }); done.resolve(); });
   }
   async turn(signal) {
+    this.turnHadTool = false;
     const turn = ++this.lastTurn;
     this.session.append('turn/start', { turn });
     let outcome = { kind: 'completed' }, steps;
@@ -605,9 +609,9 @@ export class AcpAgentDriver {
     let attempts = 0;
     // A retry replays the prompt. It is only safe when the failed attempt produced
     // no visible output and no tool call, because either one can be a side effect.
-    const attemptSafety = { tool: false, output: false };
+    const attemptSafety = { tool: false, output: false, permission: false };
     const runAttempt = async () => {
-      attemptSafety.tool = false; attemptSafety.output = false;
+      attemptSafety.tool = false; attemptSafety.output = false; attemptSafety.permission = false;
       const terminal = Promise.withResolvers(); const approvals = new Map(); let ended = false, promptStarted = false, cancelWork;
       // Copilot emits this exact service notice without a messageId, then starts
       // its actual reply with an identified chunk. Buffer until that boundary is
@@ -640,14 +644,14 @@ export class AcpAgentDriver {
               if (update.sessionUpdate === 'agent_message_chunk') writeText(update);
               else { flushNotices(); steps.ensureTextStep(); current()?.text('reasoning', update.content.text); attemptSafety.output = true; }
             } else if (update.sessionUpdate === 'tool_call') {
-              attemptSafety.tool = true;
+              attemptSafety.tool = true; this.turnHadTool = true;
               flushNotices();
               // A tool call ends the text that introduced it; the row opens in the
               // next step so replay interleaves exactly like a native turn.
               steps.split();
               steps.toolCall(update, seenCalls);
             } else if (update.sessionUpdate === 'tool_call_update') {
-              attemptSafety.tool = true;
+              attemptSafety.tool = true; this.turnHadTool = true;
               flushNotices();
               if (isSettledToolCall(update)) steps.toolResult(update, settledCalls);
             } else if (update.sessionUpdate === 'usage_update') {
@@ -656,6 +660,7 @@ export class AcpAgentDriver {
               steps.observeContext(update);
             }
           } else if (event.type === 'permission_requested') {
+            attemptSafety.permission = true;
             flushNotices();
             const controller = new AbortController(); approvals.set(event.data.requestId, controller);
             // A subscription preset that grants tools without prompts (danger-full-access
@@ -710,11 +715,11 @@ export class AcpAgentDriver {
         // only for a clear auth-renewal error and only when the failed attempt had
         // no output and no tool call: replaying after either can duplicate effects.
         const message = diagnosticMessage(error);
-        const safe = !attemptSafety.tool && !attemptSafety.output;
+        const safe = !attemptSafety.tool && !attemptSafety.output && !attemptSafety.permission;
         if (attempts > 0 || signal.aborted || !isCredentialRenewalFailure(message) || !safe) {
           if (!safe) this.runtime.appendPluginRecord(this.session, 'plugin:acp/diagnostic', {
             turn: steps.turn, step: steps.step, engine: binding.engine, kind: 'credential-retry-skipped',
-            reason: attemptSafety.tool ? 'tool-effect' : 'visible-output', message,
+            reason: attemptSafety.tool ? 'tool-effect' : attemptSafety.permission ? 'permission-effect' : 'visible-output', message,
           });
           throw error;
         }

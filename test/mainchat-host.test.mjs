@@ -120,9 +120,13 @@ test('cross-engine continuation seeds visible DSH history but the new upstream s
   assert.ok(h.host.handles.has(first.sessionId));
   assert.ok(h.host.bindings.has(first.sessionId));
   assert.equal(agentA.status, 'idle');
+  const handleB = h.agents.get(next.sessionId); const agentB = handleB.agent;
+  // The user sees a real chat notice, not only a hidden model description.
+  const notice = handleB.events.find(event => event.type === 'user/message' && event.data.source?.form === 'notice');
+  assert.ok(notice, 'new Session shows a visible continuation notice');
+  assert.match(notice.data.content[0].text, /不会发送给新引擎/);
   // The new upstream ACP session starts with an empty context: only the new
   // message reaches the CLI, never the inherited history.
-  const handleB = h.agents.get(next.sessionId); const agentB = handleB.agent;
   agentB.followup({ id: 'u2', role: 'user', content: [{ type: 'text', text: 'NEW-ONLY' }], source: { kind: 'user' } });
   await agentB.whenIdle();
   assert.ok(handleB.events.some(e=>e.type==='turn/start'), 'new ACP turn started: '+JSON.stringify(handleB.events.slice(-5)));
@@ -131,4 +135,5 @@ test('cross-engine continuation seeds visible DSH history but the new upstream s
   const rows = (await readFile(`${h.cwd}/received-prompts.log`, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   const prompts = rows.filter(row => row.sessionId === bindingB.acpSessionId).map(row => row.text);
   assert.deepEqual(prompts, ['NEW-ONLY'], 'upstream context is not fabricated from the visible history');
+  assert.ok(!prompts.some(text => text.includes('新执行引擎')), 'the notice is shown, never sent upstream');
 });

@@ -20,4 +20,5 @@ export class BlockAssembler {
   interruptedBlocks() { return this.blocks(); }
 }
 export const createAssistantMessage=x=>x;
+export const createUserMessage=x=>({id:'user-'+Math.random().toString(36).slice(2),role:'user',...structuredClone(x)});
 export const createToolResultMessage=x=>x;

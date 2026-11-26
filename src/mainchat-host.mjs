@@ -4,7 +4,7 @@ import { agentEvents } from '@deepseek-ai/dsh-agent';
 import { createScope } from '@deepseek-ai/dsh-scope';
 import { buildForkSeed } from '@deepseek-ai/dsh-session';
 import { transplantEvents } from './history.mjs';
-import { AssistantStreamAccumulator, BlockAssembler, LlmAdapter, createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm';
+import { AssistantStreamAccumulator, BlockAssembler, LlmAdapter, createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
 import { UnifiedManager } from './unified-manager.mjs';
 import { createAcpDriverProvider, validatePromptContent } from './acp-driver.mjs';
 import { diagnosticMessage, subscriptionFailure } from './subscription-messages.mjs';
@@ -253,6 +253,18 @@ export class MainChatAcp extends Service {
     }
   }
 
+  /**
+   * Visible chat notice: the new upstream engine starts without the old context.
+   * A hidden model description is not enough; the user sees this row in the log.
+   * @param session - the new continuation Session.
+   */
+  appendContinuationNotice(session) {
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: '[新执行引擎从空上下文开始：上方对话历史仅在本会话中显示，不会发送给新引擎。]' }],
+      source: { kind: 'model-selection', form: 'notice', summary: '新引擎未继承旧上下文' },
+    }), { surfaceOp: 'append' });
+  }
+
   async selectModel(agent,request) {
     if(agent.status!=='idle')throw new Error('请先停止当前回合再切换模型');
     const engine=engineFor(request.provider);
@@ -294,6 +306,7 @@ export class MainChatAcp extends Service {
         setup:async(_ctx,external)=>{
           appendPluginRecord(external.session,'plugin:acp/session-bound',{engine,externalSessionId:binding.acpSessionId,userId:this.identity.userId,device:this.identity.device,cwd,sourceSessionId:agent.id,recovery:'readonly_archive'});
           external.session.append('execution/model-confirmed',selected);
+          if(inherited.length>0)this.appendContinuationNotice(external.session);
         }});
       this.handles.set(sessionId,created);
       const workspace=this.ctx.workspaceRegistry.list().find(w=>w.sessionIds.includes(agent.id));

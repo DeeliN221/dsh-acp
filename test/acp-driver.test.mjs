@@ -507,7 +507,7 @@ test('credential retry matching excludes login-required and bare 401 text', () =
   for (const [message, expected] of [
     ['401 UNAUTHORIZED: access token expired', true],
     ['HTTP 401: bearer token invalid', true],
-    ['access token expired', true],
+    ['access token expired', false],
     ['authentication required', false],
     ['401 authentication required', false],
     ['需要登录', false],
@@ -559,4 +559,39 @@ test('a user stop after steering clears the pending merged resend', async () => 
   assert.equal(h.calls.filter(c => c.text).length, 1, 'no merged prompt is issued after the user stopped');
   assert.equal(h.events.filter(e => e.type === 'turn/end').length, 1);
   assert.equal(h.events.at(-1).data.reason.kind, 'aborted');
+});
+
+test('a 401 after a permission request is not retried because approval can precede a side effect', async () => {
+  const h = harness();
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('approve once'));
+  await checkpoint();
+  h.emit('permission_requested', { requestId: 'p1', turnId: 't1', expiresAt: Date.now() + 5000, toolCall: { title: 'Write' }, options: [{ optionId: 'a', kind: 'allow_once' }, { optionId: 'r', kind: 'reject_once' }] });
+  await checkpoint();
+  h.emit('turn_error', { message: '401 UNAUTHORIZED: access token expired' });
+  await h.driver.whenIdle();
+  assert.equal(h.calls.filter(c => c.text).length, 1, 'the prompt is never replayed after a permission request');
+  const skip = h.events.find(e => e.type === 'plugin:acp/diagnostic' && e.data.kind === 'credential-retry-skipped');
+  assert.equal(skip.data.reason, 'permission-effect');
+});
+
+test('steer after a tool call resends only the interruption, never the original instruction', async () => {
+  const h = harness();
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('original instruction'));
+  await checkpoint();
+  h.emit('session_update', { sessionUpdate: 'tool_call', toolCallId: 'c1', title: 'Write', kind: 'write', status: 'pending', rawInput: { path: '/work/a', content: 'x' } });
+  await checkpoint();
+  h.driver.steer(message('only this interruption'));
+  await settle();
+  await settle();
+  const prompts = h.calls.filter(c => c.text);
+  assert.equal(prompts.length, 2, 'cancel plus one resend '+JSON.stringify({events:h.events.map(e=>e.type), calls:h.calls, status:h.driver.status, live:h.live.map(e=>({name:e.name,message:e.error?.message}))}));
+  const resent = prompts[1].text.map(block => block.text ?? '').join('\n');
+  assert.match(resent, /only this interruption/);
+  assert.doesNotMatch(resent, /original instruction/);
+  assert.doesNotMatch(resent, /被打断的原始指令/);
+  assert.ok(h.events.some(e => e.type === 'plugin:acp/diagnostic' && e.data.kind === 'steer-replay-skipped'));
+  h.terminal();
+  await h.driver.whenIdle();
 });
