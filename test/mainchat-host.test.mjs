@@ -18,7 +18,7 @@ async function setup(t,{missing=false,auth=false,attachFails=false}={}){
  const callbacks=new Map(),effects=[],agents=new Map();let provider,refreshes=0;
  const workspace={sessionIds:['native'],async attachSession(id){if(attachFails)throw Error('attach failed');this.sessionIds.push(id);}};
  const ctx={logger:{error(){}},effect(fn){effects.push(fn());},on(name,fn){callbacks.set(name,fn);return()=>callbacks.delete(name);},emit(name){if(name==='external-agents/catalog-updated'){refreshes++;if(refreshes<5)queueMicrotask(()=>host.catalog());}},
- workspaceRegistry:{list:()=>[workspace]},agents:{executionOf:()=> 'acp',get:id=>agents.get(id)?.agent,registerDriver(_name,p){provider=p;return()=>{};},async create(input){
+ sessionProjections:{async register(){return {stateOf:()=>({approval:null,sandbox:null})};}},llm:{register(){return ()=>{};}},workspaceRegistry:{list:()=>[workspace]},agents:{executionOf:()=> 'acp',get:id=>agents.get(id)?.agent,registerDriver(_name,p){provider=p;return()=>{};},async create(input){
   const session={header:input.meta,append(type,data){return {type,data,seq:1,time:Date.now()}}};
   const driver=provider.create({ctx,id:input.sessionId,options:input.agentOptions,session,projections:{inbox:()=>({'next-turn':[],'next-step':[]}),modelSelection:()=>({})},lastTurn:0});
   let disposal;const handle={agent:driver,dispose(){return disposal??=(async()=>{driver.cancel({kind:'disposed'});await driver.whenIdle();await driver.scope.dispose();agents.delete(input.sessionId);})();}};
@@ -68,4 +68,30 @@ test('catalog labels describe subscriptions and truthfully disclose new-dialog s
 for(const scenario of ['auth','missing'])test(scenario+' catalog failure uses actionable subscription copy',async t=>{
  const h=await setup(t,{[scenario]:true}),catalog=await h.host.catalog();
  for(const failure of catalog.failures){assert.doesNotMatch(failure.message,/CLI|Host|ACP|ENOENT|spawn/);assert.match(failure.message,scenario==='auth'?/需要登录|待登录/:/订阅暂时不可用|连接暂时中断/);}
+});
+
+test('selecting a native model from a subscription Session continues in a new native Session with visible history only', async t => {
+  const h = await setup(t); await h.host.catalog();
+  const { sessionId } = await h.select();
+  const agent = h.agents.get(sessionId).agent;
+  // Engine-bound records must not travel; visible messages and tool rows must.
+  agent.session.snapshotEvents = () => [
+    { type: 'execution/bound', data: { execution: 'acp' } },
+    { type: 'plugin:acp/session-bound', data: { engine: 'copilot' } },
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'user/message', data: { id: 'u1', role: 'user', content: [{ type: 'text', text: '继续' }] } },
+    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  ];
+  const create = h.ctx.agents.create;
+  let created;
+  h.ctx.agents.create = async input => { created = input; return create(input); };
+  const result = await h.host.selectModel(agent, { provider: 'native-official', model: 'deepseek-v4-pro', reasoningEffort: 'max' });
+  assert.deepEqual(result.selected, { provider: 'native-official', model: 'deepseek-v4-pro', reasoningEffort: 'max' });
+  assert.notEqual(result.sessionId, sessionId);
+  assert.equal(created.meta.parentSession, sessionId);
+  assert.equal(created.meta.isSeeded, true);
+  assert.equal(created.inheritedEventCount, 3, 'only engine-neutral turn events travel (turn, user, end)');
+  assert.equal(created.agentOptions.execution, undefined, 'the new Session is native, not ACP');
+  assert.equal(created.agentOptions.model, 'deepseek-v4-pro');
+  assert.equal(created.agentOptions.reasoningEffort, 'max');
 });

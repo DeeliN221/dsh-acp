@@ -17,6 +17,12 @@ const publicMessages = new Set([...Object.values(messages),
   '当前订阅暂不支持此操作，请在本回合结束后发送普通消息。',
   '消息格式无效，请重新发送。',
   '此订阅当前仅支持文字输入。',
+  '此订阅当前仅支持文字与图片输入。',
+  '当前订阅未声明图片输入能力，请移除图片后重试。',
+  '图片格式不受支持，请使用 PNG、JPEG、WebP 或 GIF。',
+  '图片附件读取不可用，请仅发送文字内容。',
+  '图片读取失败，请重新上传后重试。',
+  '插话正在处理中，请稍后重试。',
   '请输入 1–32000 个字符。',
   '模型尚未确认，请重新选择后再发送。',
   '模型选择尚未同步，请重新选择后再发送。',
@@ -28,7 +34,10 @@ const publicMessages = new Set([...Object.values(messages),
   '此订阅暂无可用模型，请检查登录与订阅状态',
 ]);
 export function diagnosticMessage(error) {
-  return String(error?.message ?? error).replace(/(?:Bearer\s+|gh[pousr]_|github_pat_)[^\s"']+/gi, '[redacted]').slice(0, 600);
+  return String(error?.message ?? error)
+    .replace(/(?:Bearer\s+|Basic\s+|gh[pousr]_|github_pat_)[^\s"']+/gi, '[redacted]')
+    .replace(/(?:token|secret|credential)[\s:=]+[A-Za-z0-9._~+/=-]{16,}/gi, '$1 [redacted]')
+    .slice(0, 600);
 }
 export function subscriptionFailure(error) {
   const message = diagnosticMessage(error);
