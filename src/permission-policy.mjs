@@ -19,14 +19,22 @@ export function sessionPermission(events = []) {
   return { approval, sandbox };
 }
 
+/** Sandbox modes that bound where writes land; a preset using one is not unrestricted. */
+const RESTRICTED_SANDBOX = new Set(['read-only', 'workspace-write']);
+
 /**
  * Whether the session's preset grants the subscription CLI's tool calls without
- * asking: a `never` approval policy or a `danger-full-access` sandbox matches
- * native behaviour, where such tools run without a prompt.
+ * asking. Only the `never` approval policy qualifies, and only while the sandbox
+ * carries no write restriction: a `danger-full-access` sandbox alone still
+ * prompts native tools — the core `auto` preset is exactly
+ * `{sandbox: 'danger-full-access', approval: 'ask'}` — so it must not silence the
+ * CLI's requests either, and a restricted session must keep re-checking because
+ * the CLI runs outside the native sandbox.
  *
  * @param {{approval: 'ask'|'never'|null, sandbox: string|null}} knobs - {@link sessionPermission} output.
  * @returns {boolean} true when CLI permission requests should be granted once automatically.
  */
 export function autoAllows(knobs) {
-  return knobs?.approval === 'never' || knobs?.sandbox === 'danger-full-access';
+  if (knobs?.approval !== 'never') return false;
+  return !RESTRICTED_SANDBOX.has(knobs?.sandbox);
 }

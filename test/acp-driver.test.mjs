@@ -463,6 +463,20 @@ test('a silent permission preset grants the CLI call without asking the Host app
   assert.deepEqual(h.events.at(-1).data.reason, { kind: 'completed' });
 });
 
+test('a danger-full-access sandbox with the ask policy still asks the Host approval service', async () => {
+  const asked = [];
+  const h = harness({ permissionKnobs: () => ({ approval: 'ask', sandbox: 'danger-full-access' }), approval: async input => { asked.push(input); return 'allowed-once'; } });
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('reviewed'));
+  await checkpoint();
+  h.emit('permission_requested', { requestId: 'p2', turnId: 't2', expiresAt: Date.now() + 5000, toolCall: { title: 'write' }, options: [{ optionId: 'a', kind: 'allow_once' }, { optionId: 'r', kind: 'reject_once' }] });
+  await checkpoint();
+  assert.equal(asked.length, 1, 'the ask policy is re-checked instead of silently granted');
+  assert.equal(h.calls.find(c => c.approve)?.approve.optionId, 'a');
+  h.terminal();
+  await h.driver.whenIdle();
+});
+
 test('a credential renewal failure retries exactly once, while a repeated failure surfaces', async () => {
   const h = harness();
   h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });

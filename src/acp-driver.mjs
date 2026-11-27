@@ -663,8 +663,10 @@ export class AcpAgentDriver {
             attemptSafety.permission = true;
             flushNotices();
             const controller = new AbortController(); approvals.set(event.data.requestId, controller);
-            // A subscription preset that grants tools without prompts (danger-full-access
-            // / never) must stay silent here as well, or the same session asks on every call.
+            // A subscription preset that grants tools without prompts (approval `never` on
+            // an unrestricted sandbox) must stay silent here as well, or the same session
+            // asks on every call; an `ask` policy stays re-checked per call even when the
+            // sandbox is `danger-full-access`.
             const decision = autoAllows(this.permissionKnobs()) ? this.grant(binding, event.data) : this.permission(binding, event.data, signal, controller.signal);
             decision.catch(error => {
               if (ended || signal.aborted || controller.signal.aborted) return;
