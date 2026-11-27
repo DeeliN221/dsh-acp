@@ -11,7 +11,44 @@ function applyConfig(s,options) {
   const model=options.find(o=>o.type==='select'&&(o.category==='model'||(!o.category&&o.id==='model')));
   if(typeof model?.currentValue==='string')s.models={...s.models,currentModelId:model.currentValue};
 }
-function applyUpdate(s,update) { if(update.sessionUpdate==='config_option_update')applyConfig(s,update.configOptions); }
+function applyUpdate(s,update) {
+  if(update.sessionUpdate==='config_option_update')applyConfig(s,update.configOptions);
+  // The engine's own live context report: the only source of the window share a
+  // subscription Session can show, because ACP has no model request header.
+  if(update.sessionUpdate==='usage_update'){
+    const used=Number(update.used),size=Number(update.size);
+    if(Number.isFinite(used)&&used>=0)s.context={used,...(Number.isFinite(size)&&size>0?{size}:{})};
+  }
+}
+const PROMPT_TEXT_LIMIT=32000;
+/**
+ * Validate one `session/prompt` payload.
+ *
+ * ACP carries `text` and `image` content; a string stays accepted so a caller
+ * that only has text keeps working.
+ */
+function promptBlocks(content) {
+  if(typeof content==='string'){
+    if(!content.trim()||content.length>PROMPT_TEXT_LIMIT)throw new Error('Prompt must contain 1–32000 characters');
+    return [{type:'text',text:content}];
+  }
+  if(!Array.isArray(content)||!content.length)throw new Error('Prompt must contain at least one content block');
+  let text=0;
+  const blocks=content.map(block=>{
+    if(block?.type==='text'){
+      if(typeof block.text!=='string'||!block.text.length)throw new Error('Prompt text blocks must be non-empty strings');
+      text+=block.text.length;
+      return {type:'text',text:block.text};
+    }
+    if(block?.type==='image'){
+      if(typeof block.data!=='string'||!block.data.length||typeof block.mimeType!=='string'||!block.mimeType.startsWith('image/'))throw new Error('Prompt image blocks require base64 data and an image media type');
+      return {type:'image',data:block.data,mimeType:block.mimeType};
+    }
+    throw new Error('Unsupported prompt content block');
+  });
+  if(text>PROMPT_TEXT_LIMIT)throw new Error('Prompt must contain 1–32000 characters');
+  return blocks;
+}
 const safeError = e => String(e?.message ?? e).replace(/(?:Bearer\s+|gh[pousr]_|github_pat_)[^\s"']+/gi, '[redacted]').slice(0, 600);
 export function subscriptionEnvironment(env = process.env) {
   // No provider/token injection from DSH or its model routes. CLI reads its own official login.
@@ -48,7 +85,7 @@ export class CopilotManager {
   }
   get(id) { const s = this.sessions.get(id); if (!s) throw new Error('Unknown plugin session'); return s; }
   snapshot(id) {
-    const project = s => ({ id:s.id, acpSessionId:s.acpSessionId, state:s.state, cwd:s.cwd, models:s.models, configOptions:s.configOptions, initialize:s.initialize, persistenceError:s.persistenceError, seq:s.seq, events:s.events, pending:[...this.pending.values()].filter(p=>p.sessionId===s.id).map(({resolve,timer,...p})=>p) });
+    const project = s => ({ id:s.id, acpSessionId:s.acpSessionId, state:s.state, cwd:s.cwd, models:s.models, configOptions:s.configOptions, initialize:s.initialize, context:s.context, persistenceError:s.persistenceError, seq:s.seq, events:s.events, pending:[...this.pending.values()].filter(p=>p.sessionId===s.id).map(({resolve,timer,...p})=>p) });
     return id ? project(this.get(id)) : [...this.sessions.values()].map(s=>({id:s.id,acpSessionId:s.acpSessionId,state:s.state,cwd:s.cwd,seq:s.seq}));
   }
   async create({id = randomUUID(), cwd: requestedCwd, metadata} = {}) {
@@ -111,12 +148,15 @@ export class CopilotManager {
     if (optionId!==null && !p.options.some(o=>o.optionId===optionId)) throw new Error('Only advertised once options can be selected');
     this.settle(p,optionId,'user'); return {ok:true};
   }
-  async prompt(id,text) {
+  async prompt(id,content,{retry=false}={}) {
     const s=this.get(id); if (s.state!=='idle' || s.dead) throw new Error('Session is not idle; archived sessions cannot resume');
-    if (typeof text!=='string'||!text.trim()||text.length>32000) throw new Error('Prompt must contain 1–32000 characters');
-    s.turn=randomUUID(); s.state='running'; this.emit(s,'user_message',{text,turnId:s.turn});
+    const prompt=promptBlocks(content);
+    // A retried prompt assumes the CLI renewed its own credentials: the first
+    // request raced the renewal window, not the account state.
+    if(retry)s.loginRequired=false;
+    s.turn=randomUUID(); s.state='running'; this.emit(s,'user_message',{text:prompt.filter(b=>b.type==='text').map(b=>b.text).join('\n'),turnId:s.turn,images:prompt.filter(b=>b.type==='image').length});
     const turn=s.turn;
-    s.work = s.connection.agent.request('session/prompt',{sessionId:s.acpSessionId,prompt:[{type:'text',text}]}).then(result=>{ if(!s.dead) this.emit(s,'turn_finished',result); })
+    s.work = s.connection.agent.request('session/prompt',{sessionId:s.acpSessionId,prompt}).then(result=>{ if(!s.dead) this.emit(s,'turn_finished',result); })
       .catch(e=>{if(!s.dead) this.emit(s,'turn_error',{message:safeError(e)});})
       .finally(()=>{this.clearPermissions(s,'turn_finished');clearTimeout(s.cancelTimer);s.cancelTimer=null;if(!s.dead){s.state='idle';s.turn=null;} });
     return {id,acpSessionId:s.acpSessionId,turnId:turn};

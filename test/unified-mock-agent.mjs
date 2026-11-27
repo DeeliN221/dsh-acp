@@ -1,6 +1,8 @@
 // Synthetic ACP fixture. Real stdio transport, no subscription/network access.
 import { agent, ndJsonStream, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk';
 import { Readable, Writable } from 'node:stream';
+import { appendFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 const legacy = process.argv.includes('--legacy');
 const unauthenticated = process.argv.includes('--unauthenticated');
@@ -35,6 +37,7 @@ const app = agent().onRequest('initialize', () => ({ protocolVersion: PROTOCOL_V
   .onNotification('session/cancel', ({ params }) => sessions.get(params.sessionId)?.cancel?.())
   .onRequest('session/prompt', async ({ params, client }) => {
     const s = sessions.get(params.sessionId), text = params.prompt[0].text;
+    await appendFile(join(s.cwd, 'received-prompts.log'), JSON.stringify({ sessionId: params.sessionId, text }) + '\n');
     if (text === 'auth-expired') throw RequestError.authRequired();
     const update = update => client.notify('session/update', { sessionId: params.sessionId, update });
     if (text === 'dynamic') { s.dynamic = true; await update({ sessionUpdate: 'config_option_update', configOptions: configs(s) }); }

@@ -79,10 +79,14 @@ class EngineManager extends CopilotManager {
       throw e;
     } finally { s.switching = false; s.switchConfirmed = false; delete s.previousModelState; }
   }
-  async prompt(id, text) {
+  async prompt(id, content, options = {}) {
     const s = this.get(id);
+    // A retry is the documented reaction to a credential renewal window: the CLI
+    // refreshes itself, so the login-required latch a first 401 set is released
+    // before the same prompt is attempted again.
+    if (options.retry) s.loginRequired = false;
     if (s.loginRequired || s.switching || !modelState(this.engine, s.models, s.configOptions).currentModelId) throw new Error('Select an advertised model after official CLI login before prompting');
-    return super.prompt(id, text);
+    return super.prompt(id, content, options);
   }
 }
 
@@ -229,7 +233,7 @@ export class UnifiedManager {
     const value = manager.snapshot(b.id);
     return { ...value, ...b, pending: value.pending.map(p => ({ ...p, userId: b.userId, device: b.device, dshSessionId: b.dshSessionId })) };
   }
-  async prompt(input, text = input.text) { const { b, manager } = await this.bound(input); return manager.prompt(b.id, text); }
+  async prompt(input, content = input.text, options = {}) { const { b, manager } = await this.bound(input); return manager.prompt(b.id, content, options); }
   async waitForTurn(input) { const { b, manager } = await this.bound(input); await manager.get(b.id).work; }
   async setModel(input) { const { b, manager } = await this.bound(input); await manager.setModel(b.id, input.modelId); await this.writes; return this.snapshot(input); }
   async approve(input) { const { b, manager } = await this.bound(input); return manager.approve({ ...input, id: b.id }); }

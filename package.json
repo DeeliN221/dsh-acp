@@ -1,6 +1,6 @@
 {
   "name": "dsh-copilot-acp",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "license": "MIT",
   "main": "./src/mainchat-host.mjs",
@@ -22,10 +22,12 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "build": "node scripts/build.mjs"
+    "build": "node scripts/build.mjs",
+    "test:integration": "node test/integration/driver-native.mjs && node test/integration/validate-events.mjs && node test/integration/validate-history.mjs"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "2.8.0"
+    "@agentclientprotocol/sdk": "2.8.0",
+    "zod": "^4.0.0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.1 <5",
