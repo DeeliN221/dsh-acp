@@ -1,6 +1,6 @@
 # DSH unified ACP main chat
 
-Version 0.2.0 restores the existing unified main-chat implementation for the maintained DSH 0.2.3 fork. Select an advertised AGY Gemini or Copilot Claude model in the existing model picker; continue using the normal input, streaming, approval and stop controls. This bundle runs complete external Agents, without registering an LLM adapter or adding a separate chat panel.
+Version 0.2.5 restores the existing unified main-chat implementation for the maintained DSH 0.2.3 fork. Select an advertised AGY Gemini or Copilot Claude model in the existing model picker; continue using the normal input, streaming, approval and stop controls. This bundle runs complete external Agents, without registering an LLM adapter or adding a separate chat panel.
 
 ## Compatibility
 
@@ -19,6 +19,22 @@ Override the bundle entry configuration with:
 - `engines.<engine>.env.PATH` when a CLI launcher uses `/usr/bin/env node`: include the supported Node bin directory and required system command paths. When overriding `env`, supply any required proxy variables explicitly. Only the plugin's basic environment allowlist is forwarded; token and model-API variables are excluded.
 
 See `examples/unified.patch.yml` for placeholders. Resolve placeholders before installing; never publish private deployment paths or identity configuration. Official login remains on the device running that CLI: use the CLI's documented interactive authorization flow and reload the model catalog afterward. An unavailable or unauthenticated engine contributes an actionable catalog failure; no model list is fabricated and no API fallback is used.
+
+## Publishing
+
+The fork is also published to the private registry scope as
+`@deelin221/dsh-copilot-acp` (`npm.pkg.github.com`). The published tarball is a
+staging transform of this tree, not this tree: the `dsh-nas-stack`
+`scripts/publish-fork.sh` step renames the package, re-stamps the bundle's
+`__ModuleLoader__.load({ id })` registration and the `cordis.patch.yml` row, and
+writes root `client.js` / `index.js` mirrors. Those mirrors and the scoped
+manifest exist only in the tarball — keep them out of the repository, because
+the browser entry is resolved from `exports["./client"]` and a `github:` install
+resolves the flat package name.
+
+`dist/client.js` is generated from `src/mainchat-client.js` by `npm run build`;
+the build only substitutes `__CSS__`, so the output is byte-identical on any
+checkout path. Rebuild and commit it with every client change.
 
 ## Supported behavior
 
