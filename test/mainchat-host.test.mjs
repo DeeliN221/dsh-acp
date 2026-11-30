@@ -22,7 +22,7 @@ async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=fals
   createdInputs.push(input);
   const inboxState={'next-turn':[],'next-step':[]};
   const session={header:input.meta,events:[],append(type,data){const event={type,data,seq:session.events.length+1,time:Date.now()};session.events.push(event);if(type==='agent/inbox/spliced')inboxState[data.target]=inboxState[data.target].toSpliced(data.start,data.removedCount??0,...structuredClone(data.inserted));return event;}};
-  const driver=provider.create({ctx,id:input.sessionId,options:input.agentOptions,session,projections:{inbox:()=>inboxState,modelSelection:()=>({})},lastTurn:0});
+  const driver=provider.create({ctx,runtime:{createScope:()=>({ctx,dispose:async()=>{}}),agentEvents:()=>({emit(){}})},id:input.sessionId,options:input.agentOptions,session,projections:{inbox:()=>inboxState,modelSelection:()=>({})},lastTurn:0});
   let disposal;const handle={agent:driver,events:session.events,dispose(){return disposal??=(async()=>{driver.cancel({kind:'disposed'});await driver.whenIdle();await driver.scope.dispose();agents.delete(input.sessionId);})();}};
   agents.set(input.sessionId,handle);await input.setup?.(ctx,driver);return handle;
  }}};
@@ -96,6 +96,43 @@ test('selecting a native model from a subscription Session continues in a new na
   assert.equal(created.agentOptions.execution, undefined, 'the new Session is native, not ACP');
   assert.equal(created.agentOptions.model, 'deepseek-v4-pro');
   assert.equal(created.agentOptions.reasoningEffort, 'max');
+});
+
+test('empty history continues with an explicit empty seed in both directions', async t => {
+  const h = await setup(t); await h.host.catalog();
+  const first = await h.select();
+  const toAcp = h.createdInputs.at(-1);
+  assert.equal(toAcp.meta.parentSession, 'native');
+  assert.equal(toAcp.meta.isSeeded, true);
+  assert.equal(toAcp.inheritedEventCount, 0);
+  assert.ok(Object.hasOwn(toAcp, 'seed'), 'seed must be present');
+  assert.deepEqual(toAcp.seed, []);
+
+  const agent = h.agents.get(first.sessionId).agent;
+  agent.session.snapshotEvents = () => [];
+  const create = h.ctx.agents.create;
+  let created;
+  h.ctx.agents.create = async input => { created = input; return create(input); };
+  await h.host.selectModel(agent, { provider: 'native-official', model: 'deepseek-v4-pro' });
+  assert.equal(created.meta.parentSession, first.sessionId);
+  assert.equal(created.meta.isSeeded, true);
+  assert.equal(created.inheritedEventCount, 0);
+  assert.ok(Object.hasOwn(created, 'seed'), 'seed must be present');
+  assert.deepEqual(created.seed, []);
+});
+
+test('nonempty history still carries a forked seed to ACP', async t => {
+  const h = await setup(t); await h.host.catalog();
+  h.native.session.snapshotEvents = () => [
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'user/message', data: { id: 'u1', role: 'user', content: [{ type: 'text', text: 'HELLO-NATIVE' }] } },
+    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  ];
+  await h.select();
+  const created = h.createdInputs.at(-1);
+  assert.equal(created.inheritedEventCount, 3);
+  assert.ok(Array.isArray(created.seed) && created.seed.length > 0);
+  assert.match(JSON.stringify(created.seed), /HELLO-NATIVE/);
 });
 
 test('cross-engine continuation seeds visible DSH history but the new upstream session receives no old context', async t => {

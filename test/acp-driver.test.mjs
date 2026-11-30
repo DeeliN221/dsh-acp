@@ -15,7 +15,7 @@ const message = text => ({ id: randomUUID(), role: 'user', content: [{ type: 'te
 
 // Explicit contract/barrier fixture, not a built DSH Session. It enforces event
 // ordering and projection-before-return, so tests cannot hide inbox or turn races.
-function harness({ bound = true, approval = async () => 'allowed-once', runtime: override, releaseBinding, inputCtx, scopeFactory, requestApproval, readImage, permissionKnobs, initialize } = {}) {
+function harness({ bound = true, approval = async () => 'allowed-once', runtime: override, hostRuntime: hostOverride, releaseBinding, inputCtx, scopeFactory, requestApproval, readImage, permissionKnobs, initialize } = {}) {
   const events = [], live = [], frames = [], listeners = new Set(), calls = [], approvals = [];
   let inbox = { 'next-turn': [], 'next-step': [] }, model = { pending: null, lastUsed: null }, openTurn = null, openStep = null;
   const binding = { id: 'plugin-session', dshSessionId: 'dsh-session', userId: 'alice', device: 'nas', engine: 'copilot', cwd: '/work', modelId: 'claude-real', displayName: 'Claude Real', state: 'idle', ...(initialize === undefined ? {} : { initialize }) };
@@ -42,10 +42,12 @@ function harness({ bound = true, approval = async () => 'allowed-once', runtime:
     interruptedBlocks() { return this.blocks(); }
   }
   const ctx = inputCtx ?? { approval: { request: async input => { approvals.push(input); return approval(input); } }, agents: { withInitiator: (_agent, fn) => fn() } };
-  const runtime = override ?? { createScope: scopeFactory ?? (ctx => ({ ctx })), agentEvents: (_ctx, agent) => ({ emit(name, payload) { live.push({ name, ...payload, agent }); if (name === 'agent/assistant-stream') frames.push(payload.frame); } }),
-    AssistantStreamAccumulator: Accumulator, BlockAssembler: Assembler, createAssistantMessage: ({ content, source }) => ({ id: randomUUID(), role: 'assistant', content, source: { kind: 'model', ...source } }),
+  const runtime = override ?? { AssistantStreamAccumulator: Accumulator, BlockAssembler: Assembler, createAssistantMessage: ({ content, source }) => ({ id: randomUUID(), role: 'assistant', content, source: { kind: 'model', ...source } }),
     createToolResultMessage: ({ callId, content, isError }) => ({ id: randomUUID(), role: 'tool', callId, content, isError: Boolean(isError) }),
     appendPluginRecord(session, type, data) { return session.append(type, data).seq; } };
+  // Host-supplied scope and event capability, as AgentDriverInput.runtime provides it.
+  const hostRuntime = hostOverride ?? { createScope: key => (scopeFactory ?? (inner => ({ ctx: inner })))(ctx, key),
+    agentEvents: agent => ({ emit(name, payload) { live.push({ name, ...payload, agent }); if (name === 'agent/assistant-stream') frames.push(payload.frame); } }) };
   let active = null, waitForTurnCalls = 0;
   const manager = {
     async prompt(request, text, options) { assert.equal(active, null, 'queued prompt raced prior manager finally'); calls.push({ request, text, options }); active = deferred(); return { turnId: 'acp-turn' }; },
@@ -64,9 +66,9 @@ function harness({ bound = true, approval = async () => 'allowed-once', runtime:
     emit('turn_finished', data); const previous = active; active = null; previous?.resolve();
   }
   const provider = createAcpDriverProvider({ manager, releaseBinding, ...(readImage===undefined?{}:{readImage}), ...(permissionKnobs===undefined?{}:{permissionKnobs}), requestApproval: requestApproval ?? (input => ctx.approval.request(input)), lookupBinding: () => bound ? binding : undefined, subscribe: (_binding, listener) => { listeners.add(listener); return () => listeners.delete(listener); }, runtime });
-  const driver = provider.create({ ctx, id: 'dsh-session', options: { execution: 'acp', provider: 'acp:copilot', model: 'claude-real' }, session,
+  const driver = provider.create({ ctx, runtime: hostRuntime, id: 'dsh-session', options: { execution: 'acp', provider: 'acp:copilot', model: 'claude-real' }, session,
     projections: { inbox: () => inbox, modelSelection: () => model }, lastTurn: 0 });
-  return { driver, events, live, frames, calls, approvals, binding, emit, terminal, listeners, manager, session, get waitForTurnCalls() { return waitForTurnCalls; } };
+  return { driver, hostRuntime, events, live, frames, calls, approvals, binding, emit, terminal, listeners, manager, session, get waitForTurnCalls() { return waitForTurnCalls; } };
 }
 async function checkpoint() { for (let i = 0; i < 12; i++) await Promise.resolve(); }
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -81,6 +83,43 @@ registerHooks({ resolve(specifier, context, next) {
 } });
 const { AcpModelMetadata } = await import('../src/mainchat-host.mjs');
 
+
+test('driver takes scope and events only from the Host input runtime, never from provider dependencies', () => {
+  const foreign = [];
+  const h = harness({ runtime: undefined });
+  const calls = [];
+  const hostRuntime = { createScope: key => { calls.push(['createScope', key]); return { ctx: h.driver.ctx }; }, agentEvents: agent => { calls.push(['agentEvents', agent]); return h.hostRuntime.agentEvents(agent); } };
+  const provider = createAcpDriverProvider({ manager: {}, lookupBinding: () => undefined, subscribe: () => () => {},
+    runtime: { ...h.driver.runtime, createScope: () => { foreign.push('createScope'); throw new Error('foreign'); }, agentEvents: () => { foreign.push('agentEvents'); throw new Error('foreign'); } } });
+  const driver = provider.create({ ctx: h.driver.ctx, runtime: hostRuntime, id: 'dsh-session', session: h.session, options: { execution: 'acp' }, projections: h.driver.projections, lastTurn: 0 });
+  assert.deepEqual(foreign, []);
+  assert.deepEqual(calls.map(([name]) => name), ['createScope', 'agentEvents']);
+  assert.equal(calls[0][1], driver); assert.equal(calls[1][1], driver);
+  assert.equal(driver.ctx, driver.scope.ctx);
+});
+test('an old Host without input.runtime is rejected before any scope or manager work', () => {
+  const h = harness();
+  const hostStubs = touched => ({ createScope: () => { touched.push('hostCreateScope'); return { ctx: {} }; }, agentEvents: () => { touched.push('hostAgentEvents'); return { emit() {} }; } });
+  for (const pick of [[], ['createScope'], ['agentEvents']]) {
+    const touched = [], stubs = hostStubs(touched);
+    const provider = createAcpDriverProvider({ manager: new Proxy({}, { get(_target, name) { touched.push(`manager.${String(name)}`); return () => {}; } }),
+      lookupBinding: () => { touched.push('lookupBinding'); return undefined; }, subscribe: () => { touched.push('subscribe'); return () => {}; },
+      runtime: { ...h.driver.runtime, ...hostStubs(touched) } });
+    const base = { ctx: h.driver.ctx, id: 'dsh-session', session: h.session, options: { execution: 'acp' }, projections: h.driver.projections, lastTurn: 0 };
+    const runtime = Object.fromEntries(pick.map(name => [name, stubs[name]]));
+    assert.throws(() => provider.create({ ...base, runtime }), /input\.runtime\.(createScope|agentEvents)/);
+    assert.deepEqual(touched, []);
+  }
+  const touched = [];
+  const provider = createAcpDriverProvider({ manager: {}, lookupBinding: () => { touched.push('lookupBinding'); }, subscribe: () => () => {}, runtime: h.driver.runtime });
+  assert.throws(() => provider.create({ ctx: h.driver.ctx, id: 'dsh-session', session: h.session, options: { execution: 'acp' }, projections: h.driver.projections, lastTurn: 0 }), /input\.runtime\.createScope/);
+  assert.deepEqual(touched, []);
+});
+test('provider requires only message helpers in its own runtime', () => {
+  const h = harness();
+  const { AssistantStreamAccumulator, BlockAssembler, createAssistantMessage, createToolResultMessage, appendPluginRecord } = h.driver.runtime;
+  assert.doesNotThrow(() => createAcpDriverProvider({ manager: {}, lookupBinding: () => undefined, subscribe: () => () => {}, runtime: { AssistantStreamAccumulator, BlockAssembler, createAssistantMessage, createToolResultMessage, appendPluginRecord } }));
+});
 
 test('construction does no I/O and readonly archive never replays pending input', async () => {
   const h = harness({ bound: false }); assert.equal(h.driver.status, 'idle'); assert.equal(h.calls.length, 0); assert.equal(h.events.length, 0); assert.equal(h.listeners.size, 0);
@@ -167,7 +206,7 @@ test('real stdio manager drains two queued driver turns without racing manager i
   const h = harness();
   const provider = createAcpDriverProvider({ manager, lookupBinding: () => manager.bindings.get(actual.id), runtime: h.driver.runtime,
     subscribe: (_binding, listener) => { subscribers.add(listener); return () => subscribers.delete(listener); } });
-  const driver = provider.create({ ctx: h.driver.ctx, id: 'dsh-session', session: h.session, options: { execution: 'acp' }, projections: h.driver.projections, lastTurn: 0 });
+  const driver = provider.create({ ctx: h.driver.ctx, runtime: h.hostRuntime, id: 'dsh-session', session: h.session, options: { execution: 'acp' }, projections: h.driver.projections, lastTurn: 0 });
   driver.followup(message('environment')); driver.followup(message('environment')); await driver.whenIdle();
   const replies = h.events.filter(e => e.type === 'assistant/message'); assert.equal(replies.length, 2);
   assert.equal(JSON.parse(replies[0].data.message.content[0].text).home, home);
@@ -272,7 +311,7 @@ for(const scenario of ['allow','reject','stop','error'])test('real stdio approva
   releaseBinding:b=>manager.closeSession({...who,id:b.id}),
   requestApproval:input=>{request=input;asked.resolve();if(scenario==='error')throw Error('Approval bridge failed');return scenario==='stop'?answer.promise:Promise.resolve(scenario==='allow'?'allowed-once':'rejected');},
   subscribe:(_binding,listener)=>{subscribers.add(listener);return()=>subscribers.delete(listener);}});
- const driver=provider.create({ctx:h.driver.ctx,id:'dsh-session',session:h.session,options:{execution:'acp'},projections:h.driver.projections,lastTurn:0});
+ const driver=provider.create({ctx:h.driver.ctx,runtime:h.hostRuntime,id:'dsh-session',session:h.session,options:{execution:'acp'},projections:h.driver.projections,lastTurn:0});
  driver.followup(message('permission'));await asked.promise;
  if(scenario==='stop')driver.cancel({kind:'user'});
  await driver.whenIdle();
@@ -346,7 +385,7 @@ test('real stdio retry stream keeps diagnostic and answer separate end to end', 
   const h = harness();
   const provider = createAcpDriverProvider({ manager, lookupBinding:()=>binding, runtime:h.driver.runtime,
     subscribe:(_binding, listener)=>{subscribers.add(listener);return()=>subscribers.delete(listener);} });
-  const driver = provider.create({ctx:h.driver.ctx,id:'dsh-session',session:h.session,options:{execution:'acp'},projections:h.driver.projections,lastTurn:0});
+  const driver = provider.create({ctx:h.driver.ctx,runtime:h.hostRuntime,id:'dsh-session',session:h.session,options:{execution:'acp'},projections:h.driver.projections,lastTurn:0});
   driver.followup(message('retry')); await driver.whenIdle();
   assert.equal(answerText(h),'SYNTHETIC recovered');
   assert.equal(records.filter(e=>e.type==='session_update'&&e.data.content?.text===retryNotice).length,1);

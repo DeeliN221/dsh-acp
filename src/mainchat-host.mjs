@@ -1,7 +1,5 @@
 import { Service } from '@deepseek-ai/cordis';
 import { appendPluginRecord } from '@deepseek-ai/dsh-session';
-import { agentEvents } from '@deepseek-ai/dsh-agent';
-import { createScope } from '@deepseek-ai/dsh-scope';
 import { buildForkSeed } from '@deepseek-ai/dsh-session';
 import { transplantEvents } from './history.mjs';
 import { AssistantStreamAccumulator, BlockAssembler, LlmAdapter, createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
@@ -112,7 +110,7 @@ export class MainChatAcp extends Service {
       // Diagnostics are appended through this Host's own Session class: a
       // plugin installed beside its own core copy would otherwise reject the Host
       // Session instance and fail the operation the record merely describes.
-      runtime:{createScope,agentEvents,AssistantStreamAccumulator,BlockAssembler,createAssistantMessage,createToolResultMessage,appendPluginRecord:this.recordPluginRecord.bind(this)},
+      runtime:{AssistantStreamAccumulator,BlockAssembler,createAssistantMessage,createToolResultMessage,appendPluginRecord:this.recordPluginRecord.bind(this)},
     });
     this.ctx.effect(()=>this.ctx.agents.registerDriver('acp',provider));
     // Exact-model metadata only: the Host resolves declared modalities through
@@ -230,7 +228,7 @@ export class MainChatAcp extends Service {
   inheritedSeed(agent) {
     const source=agent.session.snapshotEvents?.()??[];
     const {events,inherited}=transplantEvents(source);
-    return {length:inherited,seed:inherited===0?undefined:buildForkSeed(events,inherited-1)};
+    return {length:inherited,seed:inherited===0?[]:buildForkSeed(events,inherited-1)};
   }
   /**
    * Continue one subscription conversation on a native model in a new Session.
@@ -250,7 +248,7 @@ export class MainChatAcp extends Service {
         sessionId,
         meta:{cwd,parentSession:agent.id,isSeeded:true},
         inheritedEventCount:inherited.length,
-        ...(inherited.seed===undefined?{}:{seed:inherited.seed}),
+        seed:inherited.seed,
         agentOptions:{provider:request.provider,model:request.model,...(request.reasoningEffort===undefined?{}:{reasoningEffort:request.reasoningEffort})},
         setup:async(_ctx,external)=>{
           external.session.append('model/selection',{provider:request.provider,model:request.model,...(request.reasoningEffort===undefined?{}:{reasoningEffort:request.reasoningEffort})});
@@ -388,7 +386,7 @@ export class MainChatAcp extends Service {
       stage='bind-host-session';
       this.bindings.set(sessionId,binding);
       const selected={execution:'acp',provider:request.provider,model:binding.modelId,displayName:binding.displayName,...(effort===undefined?{}:{reasoningEffort:effort})};
-      created=await this.ctx.agents.create({sessionId,meta:{cwd,parentSession:agent.id,isSeeded:true},inheritedEventCount:inherited.length,...(inherited.seed===undefined?{}:{seed:inherited.seed}),agentOptions:{execution:'acp',provider:request.provider,model:binding.modelId},
+      created=await this.ctx.agents.create({sessionId,meta:{cwd,parentSession:agent.id,isSeeded:true},inheritedEventCount:inherited.length,seed:inherited.seed,agentOptions:{execution:'acp',provider:request.provider,model:binding.modelId},
         setup:async(_ctx,external)=>{
           this.recordPluginRecord(external.session,'plugin:acp/session-bound',{engine,externalSessionId:binding.acpSessionId,userId:this.identity.userId,device:this.identity.device,cwd,sourceSessionId:agent.id,recovery:'readonly_archive'});
           external.session.append('execution/model-confirmed',selected);

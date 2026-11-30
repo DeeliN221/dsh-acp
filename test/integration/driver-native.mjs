@@ -42,6 +42,10 @@ function makeDriver({ events: seed = [], manager, approval, readImage, current =
       modelSelection: () => ({ lastUsed: { execution: 'acp', provider: 'acp:copilot', model: 'claude-sonnet-5.5' } }),
     },
     ctx: {},
+    runtime: {
+      createScope: () => ({ ctx: {} }),
+      agentEvents: () => ({ emit() {} }),
+    },
   }, {
     lookupBinding: () => current,
     subscribe: (_binding, listener) => { listeners.add(listener); return () => listeners.delete(listener); },
@@ -56,8 +60,6 @@ function makeDriver({ events: seed = [], manager, approval, readImage, current =
       waitForTurn: async () => {},
     },
     runtime: {
-      createScope: (_ctx, self) => ({ ctx: {} }),
-      agentEvents: () => ({ emit() {} }),
       AssistantStreamAccumulator, BlockAssembler, createAssistantMessage, createToolResultMessage,
       appendPluginRecord: (_session, type, data) => { records.push({ type, data }); },
     },

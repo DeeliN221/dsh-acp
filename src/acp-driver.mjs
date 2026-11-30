@@ -417,9 +417,12 @@ class TurnSteps {
 /** External execution: never calls ctx.llm, context assembly, or native tool dispatch. */
 export class AcpAgentDriver {
   constructor(input, dependencies) {
+    for (const name of ['createScope', 'agentEvents']) {
+      if (typeof input?.runtime?.[name] !== 'function') throw new Error(`ACP driver requires a Host that supplies input.runtime.${name}; upgrade DSH Host to a version with AgentDriverInput.runtime`);
+    }
     Object.assign(this, { id: input.id, options: input.options, session: input.session, runtime: dependencies.runtime, dependencies });
-    this.scope = this.runtime.createScope(input.ctx, this); this.ctx = this.scope.ctx;
-    this.dispatch = this.runtime.agentEvents(input.ctx, this);
+    this.scope = input.runtime.createScope(this); this.ctx = this.scope.ctx;
+    this.dispatch = input.runtime.agentEvents(this);
     this.projections = input.projections;
     this.inbox = new AcpInbox(input.projections.inbox, this.session, this.dispatch, () => this.assertWritable());
     this.lastTurn = input.lastTurn; this.phase = 'idle'; this.activityDone = Promise.resolve(); this.revision = 0;
@@ -768,7 +771,7 @@ export class AcpAgentDriver {
 /** Construct without external I/O. Host injects its exact core instances and process-local event bus. */
 export function createAcpDriverProvider(dependencies) {
   for (const name of ['lookupBinding', 'subscribe']) if (typeof dependencies?.[name] !== 'function') throw new Error(`ACP driver requires ${name}`);
-  for (const name of ['createScope', 'agentEvents', 'AssistantStreamAccumulator', 'BlockAssembler', 'createAssistantMessage', 'createToolResultMessage', 'appendPluginRecord']) if (typeof dependencies.runtime?.[name] !== 'function') throw new Error(`ACP driver runtime requires ${name}`);
+  for (const name of ['AssistantStreamAccumulator', 'BlockAssembler', 'createAssistantMessage', 'createToolResultMessage', 'appendPluginRecord']) if (typeof dependencies.runtime?.[name] !== 'function') throw new Error(`ACP driver runtime requires ${name}`);
   if (!dependencies.manager) throw new Error('ACP driver requires manager');
   return { create: input => new AcpAgentDriver(input, dependencies) };
 }
