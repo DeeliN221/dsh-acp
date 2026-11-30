@@ -1,5 +1,5 @@
 import { CopilotManager } from './manager.mjs';
-import { engineDefinition, cliEnvironment, modelState, filterConfig, modelOption, selectOptions, authenticationError } from './engines.mjs';
+import { engineDefinition, cliEnvironment, modelState, filterConfig, modelOption, selectOptions, authenticationError, effortOption, normalizeEffort } from './engines.mjs';
 import { mkdir, readFile, appendFile, realpath } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -47,6 +47,24 @@ class EngineManager extends CopilotManager {
       models: s.loginRequired ? { currentModelId: null, availableModels: [] } : modelState(this.engine, value.models, value.configOptions),
       configOptions: s.loginRequired ? [] : filterConfig(this.engine, value.configOptions),
       events: value.events.map(e => exposedEvent(e, this.engine, s.loginRequired)) };
+  }
+  /**
+   * Change the engine's reasoning effort on a live idle session.
+   * @param id - session id
+   * @param effort - DSH reasoning-effort id (max degrades to xhigh when absent)
+   * @returns a snapshot carrying the confirmed config options
+   */
+  async setEffort(id, effort) {
+    const s = this.get(id);
+    if (s.state !== 'idle' || s.dead || s.loginRequired || s.switching) throw new Error('Reasoning effort switching requires a live idle authenticated session');
+    const option = effortOption(s.configOptions);
+    if (!option) throw new Error('This engine exposes no reasoning effort option');
+    const value = normalizeEffort(s.configOptions, effort);
+    if (value === undefined) throw new Error('Requested reasoning effort is not offered by this engine');
+    const result = await s.connection.agent.request('session/set_config_option', { sessionId: s.acpSessionId, configId: option.id, value }, { signal: AbortSignal.timeout(this.rpcTimeoutMs) });
+    s.configOptions = result.configOptions ?? s.configOptions;
+    this.emit(s, 'session_update', { sessionUpdate: 'config_option_update', configOptions: s.configOptions });
+    return this.snapshot(id);
   }
   async setModel(id, modelId) {
     const s = this.get(id);

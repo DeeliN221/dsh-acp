@@ -6,6 +6,7 @@ import { buildForkSeed } from '@deepseek-ai/dsh-session';
 import { transplantEvents } from './history.mjs';
 import { AssistantStreamAccumulator, BlockAssembler, LlmAdapter, createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
 import { UnifiedManager } from './unified-manager.mjs';
+import { effortIds } from './engines.mjs';
 import { createAcpDriverProvider, validatePromptContent } from './acp-driver.mjs';
 import { diagnosticMessage, subscriptionFailure } from './subscription-messages.mjs';
 import { z } from 'zod';
@@ -27,17 +28,21 @@ const providers = Object.freeze(['acp:agy','acp:copilot']);
  * that already owns its own execution. No request is ever generated here.
  */
 export class AcpModelMetadata extends LlmAdapter {
-  constructor(windows) { super(); this.windows = windows; }
+  constructor(windows, efforts = new Map()) { super(); this.windows = windows; this.efforts = efforts; }
   providerInfo(provider) { return { id: provider, name: labels[engineFor(provider)] ?? provider }; }
   async listModels() { return []; }
   async resolveModel(provider, model) {
     const contextWindow = this.windows.get(engineFor(provider)) ?? 0;
+    // Effort tiers are whatever the engine advertised on its last probe, so the
+    // picker offers exactly the levels this subscription can switch between.
+    const efforts = this.efforts.get(engineFor(provider)) ?? [];
     return {
       provider,
       id: model,
       name: model,
       inputModalities: ['text', 'image'],
       ...(contextWindow > 0 ? { context: { contextWindow } } : {}),
+      ...(efforts.length > 0 ? { reasoning: { efforts: efforts.map(id => ({ id, name: id })) } } : {}),
     };
   }
   async *stream() { throw new Error('订阅模型通过外部 CLI 执行，请从订阅模型的对话继续。'); }
@@ -54,6 +59,8 @@ export class MainChatAcp extends Service {
     this.listeners = new Map(); this.bindings = new Map(); this.handles = new Map(); this.probes = new Map(); this.catalogWork = null;
     // Engine-reported context capacity, per engine, learned from `usage_update.size`.
     this.windows = new Map();
+    // Reasoning-effort tiers each engine advertised on its last probe.
+    this.efforts = new Map();
     // Approval holds as long as a person may plausibly be away from the page;
     // a short TTL used to turn an unanswered prompt into a cancelled turn.
     this.manager = new UnifiedManager({...config, permissionTtlMs: config.permissionTtlMs ?? 1800000, cancelGraceMs: config.cancelGraceMs ?? 30000, onEvent:event=>{
@@ -108,7 +115,7 @@ export class MainChatAcp extends Service {
     // These routes advertise no models, so the native catalog is unchanged.
     if(typeof this.ctx.llm?.registerAdapter==='function') {
       try {
-        const metadata=new AcpModelMetadata(this.windows);
+        const metadata=new AcpModelMetadata(this.windows,this.efforts);
         this.ctx.effect(()=>this.ctx.llm.registerAdapter([...providers],metadata));
       } catch(error) { this.ctx.logger.error(diagnosticMessage(error)); }
     }
@@ -173,6 +180,8 @@ export class MainChatAcp extends Service {
           if(probe.state==='login_required')throw new Error('待登录：请完成此订阅的登录后重新加载模型列表');
           throw new Error('订阅连接已结束，请重新加载模型列表');
         }
+        const tiers=effortIds(probe.configOptions??[]);
+        if(tiers.length>0)this.efforts.set(engine,tiers);
         const models=probe.models.availableModels.map(m=>({id:m.modelId,name:m.name,description:labels[engine]+' 订阅；切换引擎时新建会话，仅保留可见历史，新引擎不继承上下文'}));
         if(!models.length)throw new Error('此订阅暂无可用模型，请检查登录与订阅状态');
         groups.push({id:'acp:'+engine,name:labels[engine],models});
@@ -276,14 +285,16 @@ export class MainChatAcp extends Service {
       if(this.ctx.agents.executionOf(agent.session)!=='acp')throw new Error('切换到其他订阅请新建对话；当前对话及上下文仍保留');
       return this.continueOnNative(agent,request);
     }
-    if(request.reasoningEffort)throw new Error('此模型暂不支持调整思考深度');
     let binding=this.bindings.get(agent.id);
     if(binding && binding.engine===engine) {
       return agent.runMaintenance(async()=>{
         try {
           const confirmed=await this.manager.setModel({...this.identity,id:binding.id,modelId:request.model});
           Object.assign(binding,confirmed);
-          const selected={execution:'acp',provider:request.provider,model:confirmed.modelId,displayName:confirmed.displayName};
+          // 思考档位是独立 config option（agy: thought_level / copilot: reasoning_effort），
+          // 与模型切换分开下发；max 引擎不支持时降级到 xhigh。
+          if(request.reasoningEffort)Object.assign(binding,await this.manager.setEffort({...this.identity,id:binding.id},request.reasoningEffort));
+          const selected={execution:'acp',provider:request.provider,model:confirmed.modelId,displayName:confirmed.displayName,...(request.reasoningEffort===undefined?{}:{reasoningEffort:request.reasoningEffort})};
           agent.session.append('execution/model-confirmed',selected);
           return {selected};
         } catch(error) { this.ctx.logger.error(diagnosticMessage(error)); throw new Error(subscriptionFailure(error)); }
@@ -300,6 +311,7 @@ export class MainChatAcp extends Service {
       const prepared=await this.manager.create({...this.identity,dshSessionId:sessionId,engine,cwd});
       newPreparedId=prepared.id;
       binding=await this.manager.setModel({...this.identity,id:prepared.id,modelId:request.model});
+      if(request.reasoningEffort)binding=await this.manager.setEffort({...this.identity,id:prepared.id},request.reasoningEffort);
       this.bindings.set(sessionId,binding);
       const selected={execution:'acp',provider:request.provider,model:binding.modelId,displayName:binding.displayName};
       created=await this.ctx.agents.create({sessionId,meta:{cwd,parentSession:agent.id,isSeeded:true},inheritedEventCount:inherited.length,...(inherited.seed===undefined?{}:{seed:inherited.seed}),agentOptions:{execution:'acp',provider:request.provider,model:binding.modelId},

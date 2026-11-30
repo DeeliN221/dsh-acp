@@ -514,6 +514,12 @@ test('subscription exact-model metadata advertises no catalog membership but dec
   assert.equal(bare.context, undefined, 'window is absent until the engine advertises it');
   windows.set('copilot', 200000);
   assert.equal((await metadata.resolveModel('acp:copilot', 'claude-sonnet-5.5')).context.contextWindow, 200000);
+  // 引擎公布过思考档位后，元数据要把它报给 Host，选择器才会显示档位切换。
+  assert.equal(bare.reasoning, undefined, 'engine has not advertised tiers yet');
+  const efforts = new Map([['copilot', ['low', 'medium', 'high', 'xhigh']]]);
+  const withTiers = new AcpModelMetadata(windows, efforts);
+  const advertised = await withTiers.resolveModel('acp:copilot', 'claude-sonnet-5.5');
+  assert.deepEqual(advertised.reasoning.efforts.map(e => e.id), ['low', 'medium', 'high', 'xhigh']);
   await assert.rejects(async () => { for await (const _chunk of metadata.stream({})) { /* unused */ } }, /外部 CLI/);
 });
 
