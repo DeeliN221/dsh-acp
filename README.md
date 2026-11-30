@@ -56,3 +56,9 @@ The dedicated state directory contains private prompts, replies and tool argumen
 ## Validation status
 
 Unit and stdio fixtures are synthetic protocol regressions, not official generation. Current official CLI checks are delivered separately with sanitized results and exact artifact hashes. Historical 0.1.1 separate-panel acceptance does not establish 0.2.0 main-chat acceptance. See `UNIFIED-MAINCHAT.md` for implementation scope. Production installation and assembled main-chat acceptance belong to the deployment owner.
+
+## Release packaging / 发布打包
+
+English: `npm run release:package -- --out <new dir> --core <core product dir> --esbuild <abs esbuild lib/main.js> --commit <sha>` builds from a frozen commit in an isolated directory (fails if the output exists). The result is a candidate, pending real Agent validation against the core; it is not verified for release.
+
+中文：`npm run release:package -- --out <新目录> --core <core 产品目录> --esbuild <esbuild lib/main.js 绝对路径> --commit <sha>` 从冻结提交在隔离目录构建（输出目录已存在则失败）。产物仅为候选，尚待 core 真实 Agent 验证，未获发布放行。

@@ -23,7 +23,9 @@
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "build": "node scripts/build.mjs",
-    "test:integration": "node test/integration/driver-native.mjs && node test/integration/validate-events.mjs && node test/integration/validate-history.mjs"
+    "test:integration": "node test/integration/driver-native.mjs && node test/integration/validate-events.mjs && node test/integration/validate-history.mjs",
+    "release:package": "node scripts/release-package.mjs",
+    "release:dsh": "node scripts/release-dsh.mjs"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.8.0",

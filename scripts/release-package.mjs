@@ -1,0 +1,106 @@
+// Usage: node scripts/release-package.mjs --out <nonexistent dir> --core <core product dir> --esbuild <abs esbuild lib/main.js> --commit <sha>
+import { mkdir, readFile, writeFile, cp, copyFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { builtinModules } from 'node:module';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const fail = (m) => { console.error('release-package: ' + m); process.exit(1); };
+const args = {};
+for (let i = 2; i < process.argv.length; i += 2) args[process.argv[i].replace(/^--/, '')] = process.argv[i + 1];
+for (const k of ['out', 'core', 'esbuild', 'commit']) if (!args[k]) fail(`missing --${k}`);
+const out = path.resolve(args.out), core = path.resolve(args.core);
+if (existsSync(out)) fail('output directory already exists: ' + out);
+if (!path.isAbsolute(args.esbuild) || !existsSync(args.esbuild)) fail('--esbuild must be an existing absolute path');
+for (const f of ['offline-install.mjs', 'startup-observer.mjs']) if (!existsSync(path.join(core, f))) fail(`core product dir lacks ${f}`);
+if (!/^[0-9a-f]{40}$/.test(args.commit)) fail('--commit must be a full 40-hex sha');
+const sha = (b) => createHash('sha256').update(b).digest('hex');
+const run = (cmd, a, o = {}) => execFileSync(cmd, a, { stdio: ['ignore', 'inherit', 'inherit'], ...o });
+
+const source = path.join(out, 'build-source'), stage = path.join(out, 'candidate', 'package'), product = path.join(out, 'candidate', 'product');
+await mkdir(out);
+await mkdir(source);
+// Frozen commit only; npm ci runs in the isolated copy, never in the repository.
+const archiveSource = execFileSync('git', ['-C', repo, 'archive', '--format=tar', args.commit], { maxBuffer: 64 * 1024 * 1024 });
+execFileSync('tar', ['-x', '-C', source], { input: archiveSource });
+run('npm', ['ci', '--ignore-scripts', '--legacy-peer-deps'], { cwd: source });
+
+const pkg = JSON.parse(await readFile(path.join(source, 'package.json'), 'utf8'));
+const lockBytes = await readFile(path.join(source, 'package-lock.json'));
+const lock = JSON.parse(lockBytes);
+const provenance = [];
+for (const name of Object.keys(pkg.dependencies || {})) {
+  const x = lock.packages['node_modules/' + name];
+  if (!x?.resolved?.startsWith('https://registry.npmjs.org/') || !x.integrity?.startsWith('sha512-')) fail('lock lacks official registry URL/sha512 for ' + name);
+  const res = await fetch(x.resolved);
+  if (!res.ok) fail(`fetch failed ${name} ${res.status}`);
+  const bytes = Buffer.from(await res.arrayBuffer());
+  if ('sha512-' + createHash('sha512').update(bytes).digest('base64') !== x.integrity) fail('SRI mismatch ' + name);
+  provenance.push({ name, version: x.version, source: x.resolved, integrity: x.integrity, sha256: sha(bytes) });
+}
+
+await mkdir(stage, { recursive: true });
+await mkdir(path.join(product, 'payloads'), { recursive: true });
+await mkdir(path.join(product, 'sources'));
+const esbuild = await import(pathToFileURL(args.esbuild).href);
+const peers = Object.keys(pkg.peerDependencies || {});
+const result = await esbuild.build({
+  absWorkingDir: source, entryPoints: ['src/mainchat-host.mjs', 'src/host.mjs'], outdir: path.join(stage, 'src'),
+  bundle: true, splitting: true, platform: 'node', format: 'esm', target: 'node24', outExtension: { '.js': '.mjs' },
+  external: peers.flatMap((p) => [p, p + '/*']), metafile: true, legalComments: 'external',
+});
+const bundled = new Set();
+for (const input of Object.keys(result.metafile.inputs)) {
+  const match = input.match(/(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)\//);
+  if (match) bundled.add(match[1]);
+}
+for (const name of bundled) if (!provenance.some((p) => p.name === name)) fail('unverified bundled dependency ' + name);
+for (const { name } of provenance) if (!bundled.has(name)) fail('expected dependency absent from bundle ' + name);
+const external = new Set();
+for (const o of Object.values(result.metafile.outputs)) for (const imp of o.imports) {
+  if (!imp.external) continue;
+  const ok = imp.path.startsWith('node:') || builtinModules.includes(imp.path) || peers.some((p) => imp.path === p || imp.path.startsWith(p + '/'));
+  if (!ok) fail('unexpected external import ' + imp.path);
+  external.add(imp.path);
+}
+await writeFile(path.join(out, 'metafile.json'), JSON.stringify(result.metafile, null, 2));
+run('node', ['scripts/build.mjs'], { cwd: source });
+for (const f of ['dist', 'cordis.patch.yml', 'README.md', 'examples', 'LICENSE', 'UNIFIED-MAINCHAT.md']) await cp(path.join(source, f), path.join(stage, f), { recursive: true });
+for (const name of Object.keys(pkg.dependencies || {})) {
+  const d = path.join(stage, 'licenses', name);
+  await mkdir(d, { recursive: true });
+  await copyFile(path.join(source, 'node_modules', name, 'LICENSE'), path.join(d, 'LICENSE'));
+}
+// Host peers stay peers: resolved from the installed Host, no registry fallback.
+delete pkg.dependencies; delete pkg.scripts;
+await writeFile(path.join(stage, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
+
+const payload = path.join(product, 'payloads', 'plugin.tgz');
+run('tar', ['-czf', payload, '-C', path.join(out, 'candidate'), 'package']);
+const pbytes = await readFile(payload), digest = sha(pbytes), id = sha(Buffer.from(`${pkg.name}@${pkg.version}:${digest}`));
+for (const f of ['offline-install.mjs', 'startup-observer.mjs']) await copyFile(path.join(core, f), path.join(product, f));
+await writeFile(path.join(product, 'sources', 'pnpm-lock.yaml'), lockBytes); // fixed path required by the installer; bytes are the npm lock
+const g = {
+  schemaVersion: 1, sourceCommit: args.commit, lockFile: 'sources/pnpm-lock.yaml', lockSha256: sha(lockBytes),
+  installerSha256: sha(await readFile(path.join(product, 'offline-install.mjs'))),
+  observerSha256: sha(await readFile(path.join(product, 'startup-observer.mjs'))),
+  nodes: [{ id, locator: `${pkg.name}@${pkg.version}`, name: pkg.name, version: pkg.version, archivePrefix: 'package', artifact: 'payloads/plugin.tgz', sha256: digest, bytes: pbytes.length, source: { kind: 'bundle', provenance } }],
+  targets: [{ id: 'node24', platform: 'any', arch: 'any', roots: { [pkg.name]: id }, fallbacks: {}, packages: { [id]: { dependencies: {} } } }],
+};
+await writeFile(path.join(product, 'product-closure.json'), JSON.stringify(g, null, 2) + '\n');
+const tarName = 'dsh-copilot-acp-candidate.tar.gz';
+run('tar', ['-czf', path.join(out, tarName), '-C', path.join(out, 'candidate'), 'product']);
+const archive = await readFile(path.join(out, tarName));
+const manifest = {
+  status: 'candidate-unverified', sourceCommit: args.commit, archiveSha256: sha(archive), payloadSha256: digest, provenance,
+  peerRequirements: pkg.peerDependencies, externalImports: [...external].sort(), esbuild: esbuild.version,
+  installerSha256: g.installerSha256, observerSha256: g.observerSha256,
+  graphSha256: sha(await readFile(path.join(product, 'product-closure.json'))), platformRuntimeVerified: [],
+};
+const mpath = path.join(out, 'release-manifest.json');
+await writeFile(mpath, JSON.stringify(manifest, null, 2) + '\n');
+await writeFile(path.join(out, 'SHA256SUMS'), `${sha(archive)}  ${tarName}\n${sha(await readFile(mpath))}  release-manifest.json\n`);
+console.log(JSON.stringify(manifest, null, 2));
