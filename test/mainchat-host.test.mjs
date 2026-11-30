@@ -13,7 +13,7 @@ registerHooks({resolve(specifier,context,next){
 }});
 const {MainChatAcp}=await import('../src/mainchat-host.mjs');
 const {Service}=await import('./mainchat-core-stub.mjs');
-async function setup(t,{missing=false,auth=false,attachFails=false}={}){
+async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=false,refuseXhigh=false}={}){
  const root=await mkdtemp(join(tmpdir(),'acp-host-lifecycle-')),home=join(root,'home'),cwd=join(root,'cwd');await mkdir(home);await mkdir(cwd);
  const callbacks=new Map(),effects=[],agents=new Map(),createdInputs=[];let provider,refreshes=0;
  const workspace={sessionIds:['native'],async attachSession(id){if(attachFails)throw Error('attach failed');this.sessionIds.push(id);}};
@@ -27,7 +27,7 @@ async function setup(t,{missing=false,auth=false,attachFails=false}={}){
   agents.set(input.sessionId,handle);await input.setup?.(ctx,driver);return handle;
  }}};
  const fixture=resolve('test/unified-mock-agent.mjs');
- const engine=agy=>({home,executable:missing?join(root,'missing'):process.execPath,args:[fixture,...(agy?['--agy']:[]),...(auth?['--unauthenticated']:[])]});
+ const engine=agy=>({home,executable:missing?join(root,'missing'):process.execPath,args:[fixture,...(agy?['--agy']:[]),...(auth?['--unauthenticated']:[]),...(noEffort?['--no-effort']:[]),...(refuseXhigh?['--refuse-xhigh']:[])]});
  const host=new MainChatAcp(ctx,{ownerIdentity:{userId:'alice',device:'work'},homeForIdentity:()=>home,workspaceRoot:join(root,'work'),stateDir:join(root,'state'),engines:{agy:engine(true),copilot:engine(false)}});
  await host[Service.init]();
  t.after(async()=>{for(const dispose of effects.reverse())await dispose?.();await host.manager.close();});
@@ -136,4 +136,64 @@ test('cross-engine continuation seeds visible DSH history but the new upstream s
   const prompts = rows.filter(row => row.sessionId === bindingB.acpSessionId).map(row => row.text);
   assert.deepEqual(prompts, ['NEW-ONLY'], 'upstream context is not fabricated from the visible history');
   assert.ok(!prompts.some(text => text.includes('新执行引擎')), 'the notice is shown, never sent upstream');
+});
+
+test('a reasoning tier rides on the confirmed model switch instead of replacing it', async t => {
+  const h = await setup(t); await h.host.catalog();
+  const { sessionId } = await h.select();
+  const agent = h.agents.get(sessionId).agent;
+  const result = await h.host.selectModel(agent, { provider: 'acp:copilot', model: 'claude-next', reasoningEffort: 'xhigh' });
+  assert.deepEqual(result.selected, { execution: 'acp', provider: 'acp:copilot', model: 'claude-next', displayName: result.selected.displayName, reasoningEffort: 'xhigh' });
+  const binding = h.host.bindings.get(sessionId);
+  assert.equal(binding.modelId, 'claude-next');
+  assert.equal(binding.reasoningEffort, undefined, 'the durable binding stays model-only');
+  const confirmed = h.agents.get(sessionId).events.filter(event => event.type === 'execution/model-confirmed').at(-1);
+  assert.equal(confirmed.data.reasoningEffort, 'xhigh');
+});
+
+for (const [scenario, options] of [['no tier option', { noEffort: true }], ['refusing engine', { refuseXhigh: true }]]) {
+  test('an unapplied reasoning tier never fails the model switch: ' + scenario, async t => {
+    const h = await setup(t, options); await h.host.catalog();
+    const { sessionId } = await h.select();
+    const agent = h.agents.get(sessionId).agent;
+    const result = await h.host.selectModel(agent, { provider: 'acp:copilot', model: 'claude-next', reasoningEffort: 'xhigh' });
+    assert.equal(result.selected.model, 'claude-next');
+    assert.equal(result.selected.reasoningEffort, undefined, 'an unconfirmed tier is never reported as confirmed');
+    const records = (await readFile(join(h.host.config.stateDir, 'diagnostics.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    const record = records.find(entry => entry.stage === 'apply-effort');
+    assert.ok(record, 'the refused tier is recorded');
+    // An engine that answers with a bare JSON-RPC error reports "Internal error";
+    // the stage is what identifies the tier as the failing step.
+    assert.ok(record.cause.length > 0);
+    assert.ok(record.cause.length <= 120);
+  });
+}
+
+test('a switch that changes nothing but the tier reports the tier, not the subscription', async t => {
+  const h = await setup(t, { noEffort: true }); await h.host.catalog();
+  const { sessionId } = await h.select();
+  const agent = h.agents.get(sessionId).agent;
+  const current = h.host.bindings.get(sessionId).modelId;
+  await assert.rejects(() => h.host.selectModel(agent, { provider: 'acp:copilot', model: current, reasoningEffort: 'xhigh' }), /思考档位/);
+});
+
+test('a foreign plugin-record copy cannot fail the cross-engine model switch', async t => {
+  const h = await setup(t); await h.host.catalog();
+  // Exactly what the live deployment produced: the plugin resolved a stale core
+  // copy, so appendPluginRecord rejected the Host's own Session instance.
+  const stub = await import('./mainchat-core-stub.mjs');
+  stub.failPluginRecords(new TypeError('Receiver must be an instance of class Session'));
+  try {
+    const { sessionId } = await h.select();
+    assert.ok(h.agents.has(sessionId), 'the new ACP Session is published');
+    const binding = h.host.bindings.get(sessionId);
+    assert.equal(binding.modelId, 'claude-live');
+    const events = h.agents.get(sessionId).events.map(event => event.type);
+    assert(!events.includes('plugin:acp/session-bound'), 'the record is not appended by a foreign copy');
+    assert(events.includes('execution/model-confirmed'), 'the confirmed selection still lands');
+    const records = (await readFile(join(h.host.config.stateDir, 'diagnostics.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    const record = records.find(entry => entry.stage === 'plugin-record');
+    assert.ok(record, 'the dropped record is still diagnosable');
+    assert.match(record.cause, /instance of class Session/);
+  } finally { stub.failPluginRecords(null); }
 });

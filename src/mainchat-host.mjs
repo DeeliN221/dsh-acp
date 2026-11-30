@@ -8,10 +8,10 @@ import { AssistantStreamAccumulator, BlockAssembler, LlmAdapter, createAssistant
 import { UnifiedManager } from './unified-manager.mjs';
 import { effortIds } from './engines.mjs';
 import { createAcpDriverProvider, validatePromptContent } from './acp-driver.mjs';
-import { diagnosticMessage, subscriptionFailure } from './subscription-messages.mjs';
+import { causeExcerpt, diagnosticMessage, subscriptionFailure } from './subscription-messages.mjs';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { appendFile, mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 const engineFor = provider => ({ 'acp:agy':'agy', 'acp:copilot':'copilot' })[provider];
@@ -57,6 +57,8 @@ export class MainChatAcp extends Service {
     this.identity = Object.freeze({...config.ownerIdentity});
     this.config = config;
     this.listeners = new Map(); this.bindings = new Map(); this.handles = new Map(); this.probes = new Map(); this.catalogWork = null;
+    // First cross-copy plugin-record failure, reported once instead of per record.
+    this.pluginRecordFailure = null;
     // Engine-reported context capacity, per engine, learned from `usage_update.size`.
     this.windows = new Map();
     // Reasoning-effort tiers each engine advertised on its last probe.
@@ -107,7 +109,10 @@ export class MainChatAcp extends Service {
         const id=binding.dshSessionId;const set=this.listeners.get(id)??new Set();this.listeners.set(id,set);set.add(listener);
         return ()=>{set.delete(listener);if(!set.size)this.listeners.delete(id);};
       },
-      runtime:{createScope,agentEvents,AssistantStreamAccumulator,BlockAssembler,createAssistantMessage,createToolResultMessage,appendPluginRecord},
+      // Diagnostics are appended through this Host's own Session class: a
+      // plugin installed beside its own core copy would otherwise reject the Host
+      // Session instance and fail the operation the record merely describes.
+      runtime:{createScope,agentEvents,AssistantStreamAccumulator,BlockAssembler,createAssistantMessage,createToolResultMessage,appendPluginRecord:this.recordPluginRecord.bind(this)},
     });
     this.ctx.effect(()=>this.ctx.agents.registerDriver('acp',provider));
     // Exact-model metadata only: the Host resolves declared modalities through
@@ -117,7 +122,7 @@ export class MainChatAcp extends Service {
       try {
         const metadata=new AcpModelMetadata(this.windows,this.efforts);
         this.ctx.effect(()=>this.ctx.llm.registerAdapter([...providers],metadata));
-      } catch(error) { this.ctx.logger.error(diagnosticMessage(error)); }
+      } catch(error) { await this.recordFailure('register-adapter',error); }
     }
     this.ctx.on('workspace/session-archived', async ({sessionId}) => {
       // Only this Host's exact owned handle; detach/tab close is not archival.
@@ -185,7 +190,7 @@ export class MainChatAcp extends Service {
         const models=probe.models.availableModels.map(m=>({id:m.modelId,name:m.name,description:labels[engine]+' 订阅；切换引擎时新建会话，仅保留可见历史，新引擎不继承上下文'}));
         if(!models.length)throw new Error('此订阅暂无可用模型，请检查登录与订阅状态');
         groups.push({id:'acp:'+engine,name:labels[engine],models});
-      }catch(error){this.ctx.logger.error(diagnosticMessage(error));failures.push({id:'acp:'+engine,name:labels[engine],message:subscriptionFailure(error)});}
+      }catch(error){await this.recordFailure('catalog:'+engine,error);failures.push({id:'acp:'+engine,name:labels[engine],message:subscriptionFailure(error)});}
     }
     return {groups,failures};
   }
@@ -258,7 +263,8 @@ export class MainChatAcp extends Service {
     } catch(error){
       if(created)await Promise.resolve().then(()=>created.dispose()).catch(()=>{});
       this.handles.delete(sessionId);
-      this.ctx.logger.error(diagnosticMessage(error));throw new Error(subscriptionFailure(error));
+      await this.recordFailure('select:native:continue',error);
+      throw new Error(subscriptionFailure(error));
     }
   }
 
@@ -274,6 +280,65 @@ export class MainChatAcp extends Service {
     }), { surfaceOp: 'append' });
   }
 
+  /**
+   * Append one ACP bookkeeping record through the Host Session it belongs to.
+   *
+   * A plugin package ships its own peer dependencies, so `appendPluginRecord`
+   * may come from a different @deepseek-ai/dsh-session copy than the one that
+   * built this Session. That copy reaches a private method of its own class and
+   * rejects the Host instance outright ("Receiver must be an instance of class
+   * Session"). Such a record describes state; it is never the state itself, so a
+   * copy mismatch drops the record and records the reason once.
+   *
+   * @param session - the Host-owned DSH Session.
+   * @param type - plugin record type inside the `plugin:` namespace.
+   * @param data - JSON payload.
+   * @returns the appended event, or undefined when this copy cannot append.
+   */
+  recordPluginRecord(session,type,data) {
+    try { return appendPluginRecord(session,type,data); }
+    catch(error) {
+      if(!this.pluginRecordFailure) { this.pluginRecordFailure=error; void this.recordFailure('plugin-record',error); }
+      return undefined;
+    }
+  }
+  /**
+   * Record one failed subscription operation with its redacted first cause.
+   *
+   * The selector copy is deliberately first-party only, and a Cordis logger
+   * exporter is not guaranteed in a deployment, so an opaque failure used to
+   * leave no trace at all: `setEffort is not a function` and a real engine
+   * outage looked identical and neither was recoverable from the device. One
+   * JSONL line per failure keeps the exact stage and cause queryable.
+   *
+   * @param stage - failing operation, e.g. `select:agy:switch-model`.
+   * @param error - raw failure; only its redacted excerpt is persisted.
+   */
+  async recordFailure(stage,error) {
+    const message=diagnosticMessage(error);
+    this.ctx.logger.error(`${stage}: ${message}`);
+    // A JSON-RPC failure often carries only a code ("Internal error"), so the
+    // record keeps the code too: it is the only stable handle on some engines.
+    const record={at:new Date().toISOString(),stage,cause:causeExcerpt(message),...(error?.code===undefined?{}:{code:String(error.code).slice(0,40)})};
+    try { await appendFile(join(this.config.stateDir,'diagnostics.jsonl'),JSON.stringify(record)+String.fromCharCode(10),{mode:0o600}); }
+    catch(writeError) { this.ctx.logger.error(`diagnostics.jsonl unwritable: ${diagnosticMessage(writeError)}`); }
+  }
+  /**
+   * Apply one reasoning tier without failing the model switch it follows.
+   *
+   * The engine confirms the model first; the tier is a secondary preference, so
+   * an engine that does not offer it keeps its own default instead of aborting
+   * the whole switch. The raw cause is recorded, never returned to the browser.
+   *
+   * @param id - plugin session id the model was just confirmed on.
+   * @param effort - requested DSH reasoning-effort id, when the client sent one.
+   * @returns the confirmed tier, or undefined when the engine kept its default.
+   */
+  async applyEffort(id,effort) {
+    if(effort===undefined||effort===null||effort==='')return undefined;
+    try { await this.manager.setEffort({...this.identity,id},effort); return effort; }
+    catch(error) { await this.recordFailure('apply-effort',error); return undefined; }
+  }
   async selectModel(agent,request) {
     if(agent.status!=='idle')throw new Error('请先停止当前回合再切换模型');
     const engine=engineFor(request.provider);
@@ -288,16 +353,22 @@ export class MainChatAcp extends Service {
     let binding=this.bindings.get(agent.id);
     if(binding && binding.engine===engine) {
       return agent.runMaintenance(async()=>{
+        let stage='switch-model';
         try {
+          const previousModel=binding.modelId;
           const confirmed=await this.manager.setModel({...this.identity,id:binding.id,modelId:request.model});
           Object.assign(binding,confirmed);
           // 思考档位是独立 config option（agy: thought_level / copilot: reasoning_effort），
           // 与模型切换分开下发；max 引擎不支持时降级到 xhigh。
-          if(request.reasoningEffort)Object.assign(binding,await this.manager.setEffort({...this.identity,id:binding.id},request.reasoningEffort));
-          const selected={execution:'acp',provider:request.provider,model:confirmed.modelId,displayName:confirmed.displayName,...(request.reasoningEffort===undefined?{}:{reasoningEffort:request.reasoningEffort})};
+          stage='apply-effort';
+          const effort=await this.applyEffort(binding.id,request.reasoningEffort);
+          // A tier the engine refused must not be reported as confirmed. It only
+          // fails the whole operation when the model itself did not change.
+          if(request.reasoningEffort!==undefined && effort===undefined && confirmed.modelId===previousModel)throw new Error(`Reasoning effort "${request.reasoningEffort}" was not applied by this engine`);
+          const selected={execution:'acp',provider:request.provider,model:confirmed.modelId,displayName:confirmed.displayName,...(effort===undefined?{}:{reasoningEffort:effort})};
           agent.session.append('execution/model-confirmed',selected);
           return {selected};
-        } catch(error) { this.ctx.logger.error(diagnosticMessage(error)); throw new Error(subscriptionFailure(error)); }
+        } catch(error) { await this.recordFailure('select:'+engine+':'+stage,error); throw new Error(subscriptionFailure(error)); }
       });
     }
     // A new full Agent owns the chosen engine. The preceding conversation is
@@ -306,21 +377,25 @@ export class MainChatAcp extends Service {
     const cwd=agent.session.header.cwd;
     if(!cwd)throw new Error('会话缺少工作目录');
     const inherited=this.inheritedSeed(agent);
-    let created, newPreparedId;
+    let created, newPreparedId, stage='create-engine-session';
     try {
       const prepared=await this.manager.create({...this.identity,dshSessionId:sessionId,engine,cwd});
       newPreparedId=prepared.id;
+      stage='switch-model';
       binding=await this.manager.setModel({...this.identity,id:prepared.id,modelId:request.model});
-      if(request.reasoningEffort)binding=await this.manager.setEffort({...this.identity,id:prepared.id},request.reasoningEffort);
+      stage='apply-effort';
+      const effort=await this.applyEffort(prepared.id,request.reasoningEffort);
+      stage='bind-host-session';
       this.bindings.set(sessionId,binding);
-      const selected={execution:'acp',provider:request.provider,model:binding.modelId,displayName:binding.displayName};
+      const selected={execution:'acp',provider:request.provider,model:binding.modelId,displayName:binding.displayName,...(effort===undefined?{}:{reasoningEffort:effort})};
       created=await this.ctx.agents.create({sessionId,meta:{cwd,parentSession:agent.id,isSeeded:true},inheritedEventCount:inherited.length,...(inherited.seed===undefined?{}:{seed:inherited.seed}),agentOptions:{execution:'acp',provider:request.provider,model:binding.modelId},
         setup:async(_ctx,external)=>{
-          appendPluginRecord(external.session,'plugin:acp/session-bound',{engine,externalSessionId:binding.acpSessionId,userId:this.identity.userId,device:this.identity.device,cwd,sourceSessionId:agent.id,recovery:'readonly_archive'});
+          this.recordPluginRecord(external.session,'plugin:acp/session-bound',{engine,externalSessionId:binding.acpSessionId,userId:this.identity.userId,device:this.identity.device,cwd,sourceSessionId:agent.id,recovery:'readonly_archive'});
           external.session.append('execution/model-confirmed',selected);
           if(inherited.length>0)this.appendContinuationNotice(external.session);
         }});
       this.handles.set(sessionId,created);
+      stage='attach-workspace';
       const workspace=this.ctx.workspaceRegistry.list().find(w=>w.sessionIds.includes(agent.id));
       if(workspace)await workspace.attachSession(sessionId);
       return {selected,sessionId};
@@ -331,7 +406,9 @@ export class MainChatAcp extends Service {
       await Promise.allSettled(cleanup);
       this.handles.delete(sessionId);
       this.bindings.delete(sessionId);
-      this.listeners.delete(sessionId);this.ctx.logger.error(diagnosticMessage(error));throw new Error(subscriptionFailure(error));
+      this.listeners.delete(sessionId);
+      await this.recordFailure('select:'+engine+':'+stage,error);
+      throw new Error(subscriptionFailure(error));
     }
   }
 }

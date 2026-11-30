@@ -254,6 +254,23 @@ export class UnifiedManager {
   async prompt(input, content = input.text, options = {}) { const { b, manager } = await this.bound(input); return manager.prompt(b.id, content, options); }
   async waitForTurn(input) { const { b, manager } = await this.bound(input); await manager.get(b.id).work; }
   async setModel(input) { const { b, manager } = await this.bound(input); await manager.setModel(b.id, input.modelId); await this.writes; return this.snapshot(input); }
+  /**
+   * Apply one reasoning-effort tier to a live idle Session of this identity.
+   *
+   * The Host selects both the model and its reasoning tier through this facade,
+   * so the tier has to be routed to the owning engine exactly like setModel: the
+   * per-engine manager owns the ACP `session/set_config_option` call. The tier
+   * arrives as the second argument (matching prompt()) or in the input object.
+   * @param input - identity plus the plugin session id.
+   * @param effort - DSH reasoning-effort id.
+   * @returns the refreshed snapshot carrying the confirmed config options.
+   */
+  async setEffort(input, effort = input.effort) {
+    const { b, manager } = await this.bound(input);
+    await manager.setEffort(b.id, effort);
+    await this.writes;
+    return this.snapshot(input);
+  }
   async approve(input) { const { b, manager } = await this.bound(input); return manager.approve({ ...input, id: b.id }); }
   async cancel(input) { const { b, manager } = await this.bound(input); return manager.cancel(b.id); }
   async closeSession(input) { const { b, manager } = await this.bound(input); return manager.closeSession(b.id); }

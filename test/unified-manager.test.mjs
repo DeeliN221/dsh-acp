@@ -132,3 +132,16 @@ test('HOME cannot be shared across identities including after restart', async t 
   await other.ready; t.after(() => other.close());
   await assert.rejects(create(other, cwd, 'copilot', bob), /another identity/);
 });
+
+test('the Host facade applies a reasoning tier to the engine-owned session', async t => {
+  const { m, cwd } = await setup(t);
+  const s = await create(m, cwd);
+  const effort = () => m.snapshot({ ...alice, id: s.id }).then(view => view.configOptions.find(o => o.category === 'thought_level')?.currentValue);
+  assert.equal(await effort(), 'medium');
+  await m.setEffort({ ...alice, id: s.id }, 'xhigh');
+  assert.equal(await effort(), 'xhigh', 'the tier is confirmed by the engine and visible to the Host');
+  assert.equal(await m.setEffort({ ...alice, id: s.id }, 'max').then(view => view.configOptions.find(o => o.category === 'thought_level').currentValue), 'xhigh', 'max degrades to the offered xhigh');
+  assert.equal((await m.setEffort({ ...alice, id: s.id }, 'minimal')).configOptions.find(o => o.category === 'thought_level').currentValue, 'low', 'minimal degrades to the offered low');
+  await assert.rejects(m.setEffort({ ...alice, id: s.id }, 'none'), /not offered/);
+  await assert.rejects(m.setEffort({ ...bob, id: s.id }, 'high'), /does not belong/);
+});
