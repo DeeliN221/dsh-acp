@@ -2,7 +2,11 @@ export class Service { static init=Symbol('init'); constructor(ctx){this.ctx=ctx
 export class LlmAdapter {}
 export const createScope=ctx=>({ctx,dispose:async()=>{}});
 export const agentEvents=()=>({emit(){}});
-export const appendPluginRecord=(session,type,data)=>session.append(type,data);
+// The Host appends through whichever @deepseek-ai/dsh-session copy the plugin
+// resolved; `failPluginRecords` reproduces the cross-copy receiver rejection.
+let pluginRecordFailure=null;
+export const failPluginRecords=error=>{pluginRecordFailure=error;};
+export const appendPluginRecord=(session,type,data)=>{if(pluginRecordFailure)throw pluginRecordFailure;return session.append(type,data);};
 export const buildForkSeed=(events,lastSeq)=>[...events,{type:'session/end-seed',seq:lastSeq+1,time:Date.now(),data:{}}];
 export class AssistantStreamAccumulator {
   constructor() { this.chunks = []; }

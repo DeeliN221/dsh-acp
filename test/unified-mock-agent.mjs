@@ -12,14 +12,19 @@ const all = [
   { value: 'claude-live', name: 'Claude Live' }, { value: 'claude-next', name: 'Claude Next' },
   { value: 'claude-fail', name: 'Claude Failure' }, { value: 'gpt-other', name: 'Other' },
 ];
+const tiers = ['low', 'medium', 'high', 'xhigh'];
 const configs = s => [{ id: 'runtime-model', name: 'Model', category: 'model', type: 'select', currentValue: s.model,
   options: [{ group: 'gemini', name: 'Google', options: all.filter(x => x.value.startsWith('gemini')) },
     { group: 'others', name: 'Other group', options: [...all.filter(x => !x.value.startsWith('gemini')), ...(s.dynamic ? [{ value: 'claude-dynamic', name: 'Claude Dynamic' }, { value: 'gemini-dynamic', name: 'Gemini Dynamic' }] : [])] }] },
-  { id: 'thought', name: 'Thought', type: 'select', currentValue: 'on', options: [{ value: 'on', name: 'On' }] }];
+  { id: 'thought', name: 'Thought', type: 'select', currentValue: 'on', options: [{ value: 'on', name: 'On' }] },
+  // A real engine advertises the reasoning tiers as their own select; --no-effort
+  // simulates an engine that exposes no tier at all.
+  ...(process.argv.includes('--no-effort') ? [] : [{ id: 'reasoning_effort', name: 'Reasoning effort', category: 'thought_level', type: 'select',
+    currentValue: s.effort ?? 'medium', options: tiers.map(value => ({ value, name: value })) }])];
 const app = agent().onRequest('initialize', () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: false }, agentInfo: { name: 'synthetic unified ACP', version: '1' } }))
   .onRequest('session/new', ({ params }) => {
     if (unauthenticated) throw RequestError.authRequired();
-    const sessionId = randomUUID(); const s = { model: process.argv.includes('--agy') ? 'gemini-live' : 'claude-live', dynamic: false, cwd: params.cwd };
+    const sessionId = randomUUID(); const s = { model: process.argv.includes('--agy') ? 'gemini-live' : 'claude-live', dynamic: false, effort: 'medium', cwd: params.cwd };
     sessions.set(sessionId, s);
     return { sessionId, models: { currentModelId: s.model, availableModels: all.map(o => ({ modelId: o.value, name: o.name })) }, ...(legacy ? {} : { configOptions: configs(s) }) };
   })
@@ -27,6 +32,7 @@ const app = agent().onRequest('initialize', () => ({ protocolVersion: PROTOCOL_V
     const s = sessions.get(params.sessionId);
     if (process.argv.includes('--no-confirm')) return { configOptions: configs(s) };
     if (process.argv.includes('--slow-set')) await new Promise(r => setTimeout(r, 120));
+    if (params.configId === 'reasoning_effort') { if (params.value === 'xhigh' && process.argv.includes('--refuse-xhigh')) throw new Error('Reasoning effort is not offered'); s.effort = params.value; return { configOptions: configs(s) }; }
     if (params.value.endsWith('fail')) throw new Error('Model switch refused');
     s.model = params.value; return { configOptions: configs(s) };
   })

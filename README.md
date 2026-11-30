@@ -1,10 +1,19 @@
 # DSH unified ACP main chat
 
-Version 0.2.5 restores the existing unified main-chat implementation for the maintained DSH 0.2.3 fork. Select an advertised AGY Gemini or Copilot Claude model in the existing model picker; continue using the normal input, streaming, approval and stop controls. This bundle runs complete external Agents, without registering an LLM adapter or adding a separate chat panel.
+Version 0.2.8 restores the existing unified main-chat implementation for the maintained DSH 0.2.3 fork, and makes a failed model switch report its own cause instead of one opaque sentence. Select an advertised AGY Gemini or Copilot Claude model in the existing model picker; continue using the normal input, streaming, approval and stop controls. This bundle runs complete external Agents, without registering an LLM adapter or adding a separate chat panel.
+
+## Failure diagnostics
+
+`subscriptionFailure()` keeps exact first-party copy for every failure it can
+classify. The last resort appends a redacted, path-stripped excerpt of the first
+cause (at most 120 characters), so `此订阅暂时不可用，请稍后重试或切换订阅（原因：…）`
+names the adapter or stage that failed instead of hiding it. Every caught failure
+is also appended once to `<stateDir>/diagnostics.jsonl` as
+`{"at","stage","cause","code"}`; credentials and absolute paths are redacted.
 
 ## Compatibility
 
-Node 24 or newer and the maintained core containing commit `439e53fda169ba21aeb7b0297e65ae4366615c92` are required. Core peers use `>=0.2.3 <0.3.0`; a matching version number alone does not guarantee the external-Agent driver and controller contracts. The Host rejects a core without the driver registry. SDK is pinned to `@agentclientprotocol/sdk@2.8.0`.
+Node 24 or newer and the maintained core containing commit `439e53fda169ba21aeb7b0297e65ae4366615c92` are required. Core peers use `>=0.2.3 <0.3.0`; a matching version number alone does not guarantee the external-Agent driver and controller contracts. The Host rejects a core without the driver registry. An installed package resolves its own peer copies, so a package vendored beside an older core copy of `@deepseek-ai/dsh-session` cannot append plugin records to the Host's Session instances (`Receiver must be an instance of class Session`). Those records are bookkeeping only: they are skipped, the reason is recorded once in `diagnostics.jsonl`, and the model switch, the turn and the confirmed selection are unaffected. Install a package whose peers resolve to the running core to keep the records. SDK is pinned to `@agentclientprotocol/sdk@2.8.0`.
 
 ## Installation and required configuration
 
