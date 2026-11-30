@@ -1,6 +1,6 @@
 {
   "name": "dsh-copilot-acp",
-  "version": "0.2.5",
+  "version": "0.2.7",
   "type": "module",
   "license": "MIT",
   "main": "./src/mainchat-host.mjs",

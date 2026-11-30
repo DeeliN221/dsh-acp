@@ -2,7 +2,9 @@ import { subscriptionEnvironment } from './manager.mjs';
 
 export const ENGINES = Object.freeze({
   agy: Object.freeze({ executable: 'agy', args: ['acp'], family: /gemini/i }),
-  copilot: Object.freeze({ executable: 'copilot', args: ['--acp', '--stdio'], family: /claude/i }),
+  // Copilot 订阅会同时提供 Claude / GPT / Gemini 等多家模型；旧值 /claude/i 会把
+  // 清单里非 Claude 的条目全部过滤掉（用户看到只有 4 个）。这里放行引擎实际公布的全部模型。
+  copilot: Object.freeze({ executable: 'copilot', args: ['--acp', '--stdio'], family: /./ }),
 });
 export function engineDefinition(engine) {
   if (!Object.hasOwn(ENGINES, engine)) throw new Error('Unknown engine');
@@ -17,6 +19,29 @@ export function modelOption(configOptions = []) {
 export function allowedModel(engine, id, name = '') {
   return engineDefinition(engine).family.test(`${id} ${name}`);
 }
+/** The reasoning-effort select an engine exposes (agy: thought_level, copilot: reasoning_effort). */
+export function effortOption(configOptions = []) {
+  return configOptions.find(o => o.type === 'select'
+    && (o.category === 'thought_level' || o.id === 'reasoning_effort' || o.id === 'thought_level'));
+}
+export function effortIds(configOptions = []) {
+  const option = effortOption(configOptions);
+  return selectOptions(option?.options ?? []).map(o => o.value);
+}
+/**
+ * Map a DSH reasoning-effort id onto the values this engine actually offers.
+ * `max` degrades to `xhigh` and `minimal` to `low` when the engine omits them.
+ * @returns the engine value, or undefined when the engine offers no equivalent.
+ */
+export function normalizeEffort(configOptions, effort) {
+  const ids = effortIds(configOptions);
+  if (ids.length === 0) return undefined;
+  if (ids.includes(effort)) return effort;
+  const alias = { max: 'xhigh', minimal: 'low' };
+  const mapped = alias[effort];
+  return mapped !== undefined && ids.includes(mapped) ? mapped : undefined;
+}
+
 export function filterConfig(engine, options = []) {
   const filter = items => items.flatMap(o => {
     if (Array.isArray(o.options)) {
@@ -37,8 +62,10 @@ export function modelState(engine, models, configOptions = []) {
   const availableModels = option
     ? selectOptions(option.options ?? []).filter(o => allowedModel(engine, o.value, o.name)).map(o => ({ modelId: o.value, name: o.name }))
     : (models?.availableModels ?? []).filter(o => allowedModel(engine, o.modelId, o.name));
+  // 引擎可能用同一个 id 公布多个条目（copilot 会给出两个 auto），按 id 去重后再进目录。
+  const uniqueModels = availableModels.filter((m, i, all) => all.findIndex(o => o.modelId === m.modelId) === i);
   const actual = option?.currentValue ?? models?.currentModelId;
-  return { availableModels, currentModelId: availableModels.some(m => m.modelId === actual) ? actual : null };
+  return { availableModels: uniqueModels, currentModelId: uniqueModels.some(m => m.modelId === actual) ? actual : null };
 }
 export function cliEnvironment(home, env = process.env) {
   if (typeof home !== 'string' || !home.startsWith('/')) throw new Error('CLI HOME must be an explicit absolute directory');
