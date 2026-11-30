@@ -2,7 +2,9 @@ import { subscriptionEnvironment } from './manager.mjs';
 
 export const ENGINES = Object.freeze({
   agy: Object.freeze({ executable: 'agy', args: ['acp'], family: /gemini/i }),
-  copilot: Object.freeze({ executable: 'copilot', args: ['--acp', '--stdio'], family: /claude/i }),
+  // Copilot 订阅会同时提供 Claude / GPT / Gemini 等多家模型；旧值 /claude/i 会把
+  // 清单里非 Claude 的条目全部过滤掉（用户看到只有 4 个）。这里放行引擎实际公布的全部模型。
+  copilot: Object.freeze({ executable: 'copilot', args: ['--acp', '--stdio'], family: /./ }),
 });
 export function engineDefinition(engine) {
   if (!Object.hasOwn(ENGINES, engine)) throw new Error('Unknown engine');

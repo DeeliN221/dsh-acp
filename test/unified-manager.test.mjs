@@ -31,11 +31,18 @@ test('dual engines filter actual grouped model options; prepare never prompts; c
     assert.equal(s.cwd, cwd); assert.equal(s.engine, engine); assert.equal(s.userId, alice.userId);
     assert(!s.events.some(e => e.type === 'user_message'));
     const prefix = engine === 'agy' ? 'gemini' : 'claude';
-    assert(s.models.availableModels.length > 0); assert(s.models.availableModels.every(o => o.modelId.startsWith(prefix)));
-    assert(selectOptions(s.configOptions[0].options).every(o => o.value.startsWith(prefix)));
+    assert(s.models.availableModels.length > 0);
+    // agy 只放行 Gemini 家族；copilot 订阅同时提供 Claude/GPT/Gemini，全部放行（2026-11-30 用户要求）。
+    if (engine === 'agy') {
+      assert(s.models.availableModels.every(o => o.modelId.startsWith(prefix)));
+      assert(selectOptions(s.configOptions[0].options).every(o => o.value.startsWith(prefix)));
+      await assert.rejects(m.setModel({ ...alice, id: s.id, modelId: 'gpt-other' }), /advertised/);
+    } else {
+      assert(s.models.availableModels.some(o => o.modelId.startsWith('claude')));
+      assert(s.models.availableModels.some(o => o.modelId === 'gpt-other'));
+    }
     assert.equal(s.modelId, `${prefix}-live`); assert(s.displayName);
     await assert.rejects(m.create({ ...alice, engine, cwd, dshSessionId: engine }), /immutable/);
-    await assert.rejects(m.setModel({ ...alice, id: s.id, modelId: 'gpt-other' }), /advertised/);
   }
 });
 test('dynamic config updates feed filtered models and confirmed switch persists actual id and name', async t => {
@@ -43,7 +50,8 @@ test('dynamic config updates feed filtered models and confirmed switch persists 
   await finish(m, s, 'dynamic');
   let view = await m.snapshot({ ...alice, id: s.id });
   assert(view.models.availableModels.some(o => o.modelId === 'claude-dynamic'));
-  assert(!view.models.availableModels.some(o => o.modelId === 'gemini-dynamic'));
+  // copilot 不再按家族过滤，动态推送的非 Claude 模型同样可见。
+  assert(view.models.availableModels.some(o => o.modelId === 'gemini-dynamic'));
   view = await m.setModel({ ...alice, id: s.id, modelId: 'claude-dynamic' });
   assert.equal(view.modelId, 'claude-dynamic'); assert.equal(view.displayName, 'Claude Dynamic');
   await assert.rejects(m.setModel({ ...alice, id: s.id, modelId: 'claude-fail' }));
