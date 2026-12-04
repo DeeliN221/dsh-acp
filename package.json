@@ -5,7 +5,7 @@
   "license": "MIT",
   "main": "./dist/mainchat-host.js",
   "exports": {
-    ".\"": "./dist/mainchat-host.js",
+    ".": "./dist/mainchat-host.js",
     "./client": "./src/mainchat-client.js",
     "./package.json": "./package.json"
   },
