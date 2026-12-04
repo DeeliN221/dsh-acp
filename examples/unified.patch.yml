@@ -1,0 +1,30 @@
+# 安装前把每个占位符替换为本机实际值。
+- id: dsh-acp
+  config:
+    workspaceRoot: /absolute/dedicated/acp-workspaces
+    stateDir: /absolute/dedicated/acp-state
+    ownerIdentity:
+      userId: LOCAL_OWNER_ID
+      device: HOST_DEVICE
+    engines:
+      agy:
+        executable: /absolute/path/to/agy
+        args: [acp]
+        home: /absolute/official/cli-home
+        env:
+          PATH: /absolute/node24/bin:/usr/local/bin:/usr/bin:/bin
+      copilot:
+        executable: /absolute/path/to/copilot
+        args: [--acp, --stdio, --no-auto-update, --disable-builtin-mcps, --no-custom-instructions]
+        home: /absolute/official/cli-home
+        env:
+          PATH: /absolute/node24/bin:/usr/local/bin:/usr/bin:/bin
+
+        # 可选的模型可见性策略。写在这里（profile），
+        # 插件重新构建不会把它重置。
+        # models:
+        #   deny: ["haiku", "*fable-5"]     # 大小写不敏感的通配，子串匹配
+        #   allow: ["sonnet", "opus"]       # 非空时只保留这些
+    # 可选的共享 JSON 策略文件；优先于上面的内联列表，
+    # 每次“刷新模型列表”都会重新读取。
+    # policyFile: /absolute/shared/model-policy.json

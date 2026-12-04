@@ -1,0 +1,1232 @@
+import { randomUUID } from 'node:crypto';
+import type * as Llm from '@deepseek-ai/dsh-llm';
+import type { AgentStatus, AssistantStreamFrame, CancelOptions, InboxTarget } from '@deepseek-ai/dsh-agent';
+import type { AgentCancelCause, SessionEvent, SessionEventMap, SessionId, SessionSeq, SurfaceIntent } from '@deepseek-ai/dsh-session';
+import { diagnosticMessage, subscriptionFailure } from './subscription-messages.ts';
+import { sessionPermission, autoAllows } from './permission-policy.ts';
+import type { ToolCallUpdate } from './tool-map.ts';
+import { nativeToolName, nativeArguments, toolResultBlocks, isSettledToolCall } from './tool-map.ts';
+
+// ---------------------------------------------------------------------------
+// Driver-local contract types
+//
+// This driver is the ACP side of an external execution engine: the Host injects
+// its own Session, runtime helpers, manager facade and event dispatcher, while
+// the engine's protocol payloads arrive as foreign JSON. The declarations below
+// name exactly the surface this file reads and writes; payload types stay
+// structural (fields this driver reads) instead of copying the whole protocol.
+// The Host contract mirrors `AgentDriverInput` from `@deepseek-ai/dsh-agent`
+// 0.2.22, which the local peer range does not export yet.
+// ---------------------------------------------------------------------------
+
+/** Node 24 provides the ES2024 `Promise.withResolvers`, while this project pins `lib: ES2023`. */
+declare global {
+  interface PromiseConstructor {
+    withResolvers<T>(): {
+      readonly promise: Promise<T>;
+      resolve: (value: T | PromiseLike<T>) => void;
+      reject: (reason?: unknown) => void;
+    };
+  }
+}
+
+/** Omit that distributes over a union, so a discriminated frame payload keeps its guards. */
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+/** A durable image attachment reference, named without the package that owns it. */
+type AttachmentRef = Extract<Llm.ContentBlock, { type: 'image' }>['attachment'];
+
+/** One text chunk payload: `agent_message_chunk` / `agent_thought_chunk`. */
+interface AcpTextChunkContent {
+  readonly type: string;
+  readonly text: string;
+}
+
+/** A streamed text or reasoning chunk update. Every chunk update carries content. */
+interface AcpMessageChunkUpdate {
+  readonly sessionUpdate: 'agent_message_chunk' | 'agent_thought_chunk';
+  readonly content: AcpTextChunkContent;
+  /** Present once the engine identified the reply chunk (Copilot's notice boundary). */
+  readonly messageId?: string;
+}
+
+/** A tool call or one of its updates, as the native tool mapper reads it. */
+interface AcpToolCallUpdate extends ToolCallUpdate {
+  readonly sessionUpdate: 'tool_call' | 'tool_call_update';
+  /** Engine tool-call identity: branded at this JSON boundary. */
+  readonly toolCallId: Llm.ToolCallId;
+}
+
+/** The engine's live context window report. */
+interface AcpUsageUpdate {
+  readonly sessionUpdate: 'usage_update';
+  readonly used?: unknown;
+  readonly size?: unknown;
+}
+
+/**
+ * One `session/update` notification the driver maps.
+ *
+ * ACP also ships updates this driver renders nowhere (plan, config options);
+ * they arrive through the same event and fall through the mapper below.
+ */
+type AcpSessionUpdate = AcpMessageChunkUpdate | AcpToolCallUpdate | AcpUsageUpdate;
+
+/** One live context observation the engine reported. */
+export interface AcpContextObservation {
+  readonly used: number;
+  readonly size?: number;
+}
+
+/** Engine-reported turn usage, before normalization; every counter is optional on the wire. */
+export interface AcpTurnUsage {
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly cachedReadTokens?: number;
+  readonly cacheReadTokens?: number;
+  readonly cachedWriteTokens?: number;
+  readonly cacheWriteTokens?: number;
+  readonly thoughtTokens?: number;
+  readonly reasoningTokens?: number;
+  readonly totalTokens?: number;
+}
+
+/** Normalized disjoint usage buckets plus the prompt count the context meter reads. */
+export interface AcpNormalizedUsage extends Llm.TokenUsage {
+  /** Live context occupancy: the prompt count before cache accounting. */
+  readonly promptTokens: number;
+}
+
+/** One permission option the engine offered for a tool call. */
+interface AcpPermissionOption {
+  readonly optionId?: string | null;
+  readonly kind?: string;
+}
+
+/** The tool call a permission request is about. */
+interface AcpPermissionToolCall {
+  /** Tool-call identity: branded at this JSON boundary. */
+  readonly toolCallId?: Llm.ToolCallId;
+  readonly title?: string;
+  readonly rawInput?: unknown;
+}
+
+/** One `session/request_permission` request the manager forwards. */
+export interface AcpPermissionRequest {
+  readonly requestId: string;
+  readonly turnId: number;
+  readonly toolCall?: AcpPermissionToolCall | null;
+  readonly options: readonly AcpPermissionOption[];
+  readonly expiresAt: number;
+}
+
+/** One ACP prompt block this driver sends to `session/prompt`. */
+export type AcpPromptBlock =
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'image'; readonly data: string; readonly mimeType: string };
+
+/** One content part accepted by the shared prompt policy, wire or admitted form. */
+export interface AcpPromptContentPart {
+  readonly type?: string;
+  readonly text?: string;
+  readonly mediaType?: string;
+  readonly data?: string;
+  readonly attachment?: { readonly attachmentId?: string; readonly mediaType?: string };
+}
+
+/** Attachments reader and engine image capability for {@link acpPromptContent}. */
+export interface AcpPromptContentOptions {
+  readonly readImage?: (attachment: AttachmentRef) => Promise<{ readonly data: string; readonly mimeType: string }>;
+  readonly images?: boolean;
+}
+
+/** Validated parts of one admitted user message. */
+export interface AcpUserMessage {
+  readonly text: string;
+  readonly images: readonly Llm.ImageBlock[];
+  readonly content: readonly Llm.ContentBlock[];
+}
+
+/** The final `session/prompt` response one turn reports. */
+export interface AcpPromptResult {
+  readonly stopReason?: string;
+  readonly usage?: AcpTurnUsage;
+}
+
+/** A complete model selection plus the ACP execution tags the Host records. */
+export interface AcpModelSelection {
+  readonly execution?: 'acp';
+  readonly provider: string;
+  readonly model: string;
+  readonly displayName?: string | null;
+  readonly reasoningEffort?: string;
+}
+
+/** Host-provided readers over the durable projections this driver needs. */
+export interface AcpProjections {
+  readonly modelSelection: () => {
+    readonly pending?: AcpModelSelection | null;
+    readonly lastUsed?: AcpModelSelection | null;
+  };
+  readonly inbox: () => AcpInboxState;
+}
+
+/** Pending work as the Host's inbox projection reconstructs it. */
+export interface AcpInboxState {
+  readonly 'next-turn': readonly Llm.UserMessage[];
+  readonly 'next-step': readonly Llm.UserMessage[];
+}
+
+/** Why one attempt stopped settling; only `kind` is branched on. */
+export type AcpAttemptOutcome = {
+  readonly kind: 'completed' | 'max-tokens' | 'aborted' | 'error';
+  readonly reason?: unknown;
+  readonly error?: unknown;
+};
+
+/** Why one turn ended: the `turn/end` reasons this driver records. */
+export type AcpTurnOutcome =
+  | { readonly kind: 'completed' }
+  | { readonly kind: 'max-tokens' }
+  | { readonly kind: 'aborted'; readonly reason: AgentCancelCause }
+  | { readonly kind: 'error'; readonly error: Llm.LlmFailure };
+
+/**
+ * Events this driver appends: the core map plus its own confirmation record.
+ * The two stream entries accept the frozen `readonly` snapshot the assembler
+ * hands back, and the confirmation record keeps the Host's binding values
+ * verbatim, including a cleared model or display name.
+ */
+export type AcpAppendableEventMap = Omit<SessionEventMap, 'assistant/message' | 'assistant/attempt'> & {
+  'assistant/message': Omit<SessionEventMap['assistant/message'], 'stream'> & {
+    readonly stream: readonly Llm.AssistantStreamRecord[];
+  };
+  'assistant/attempt': Omit<SessionEventMap['assistant/attempt'], 'stream'> & {
+    readonly stream: readonly Llm.AssistantStreamRecord[];
+  };
+  'execution/model-confirmed': {
+    readonly execution: 'acp';
+    readonly provider: string;
+    readonly model: string | null;
+    readonly displayName: string | null;
+    readonly reasoningEffort?: string;
+  };
+};
+
+/** One appended event as this driver reads it back. */
+export interface AcpAppendedEvent<K extends keyof AcpAppendableEventMap> {
+  readonly type: K;
+  readonly seq: SessionSeq;
+  readonly data: AcpAppendableEventMap[K];
+}
+
+/** The Session surface this driver uses; the Host passes its own Session instance. */
+export interface AcpSessionPort {
+  append<K extends keyof AcpAppendableEventMap>(type: K, data: AcpAppendableEventMap[K], opts?: SurfaceIntent): AcpAppendedEvent<K>;
+  snapshotEvents?(fromSeq?: number, toSeqExclusive?: number): readonly SessionEvent[];
+  ownEvents?(): readonly SessionEvent[];
+}
+
+/** The fused agent-event dispatcher; only the events this driver emits are named. */
+export interface AcpEventDispatch {
+  emit(name: 'agent/status', payload: { readonly status: AgentStatus }): void;
+  emit(name: 'agent/inbox/inserted' | 'agent/inbox/discarded', payload: { readonly message: Llm.UserMessage }): void;
+  emit(name: 'agent/inbox/claimed', payload: { readonly message: Llm.UserMessage; readonly turn: number }): void;
+  emit(name: 'agent/assistant-stream', payload: { readonly frame: AssistantStreamFrame }): void;
+  emit(name: 'agent/error', payload: { readonly turn: number; readonly step: number; readonly error: unknown }): void;
+}
+
+/** Driver scope handed out by the Host's AgentLoop. */
+export interface AcpScope {
+  readonly ctx: AcpDriverContext;
+}
+
+/** The part of the agent-scoped context this driver publishes through. */
+export interface AcpDriverContext {
+  readonly agents?: {
+    withInitiator?<T>(agent: unknown, run: () => Promise<T>): T | Promise<T>;
+  };
+}
+
+/** Host-owned runtime the factory requires (scope and event routing). */
+export interface AcpDriverRuntime {
+  createScope(key: unknown): AcpScope;
+  agentEvents(agent: unknown): AcpEventDispatch;
+}
+
+/** Prepared inputs for synchronous driver construction. */
+export interface AcpDriverInput {
+  readonly id: SessionId;
+  readonly options: AcpAgentOptions;
+  readonly session: AcpSessionPort;
+  readonly runtime: AcpDriverRuntime;
+  readonly projections: AcpProjections;
+  readonly lastTurn: number;
+}
+
+/** Route options the Host seeded the agent with. */
+export interface AcpAgentOptions {
+  readonly provider?: string;
+  readonly model?: string;
+}
+
+/** One engine request prefix: identity plus the durable Session binding. */
+export interface AcpManagerRequest {
+  readonly id: string;
+  readonly userId: string;
+  readonly device: string;
+  readonly dshSessionId: string;
+}
+
+/** The `UnifiedManager` facade the Host injects. */
+export interface AcpManagerFacade {
+  prompt(request: AcpManagerRequest, content: readonly AcpPromptBlock[], options?: { readonly retry?: boolean }): Promise<unknown>;
+  cancel(request: AcpManagerRequest): Promise<unknown>;
+  snapshot(request: AcpManagerRequest): Promise<{ readonly acpSessionId?: string }>;
+  approve(
+    request: AcpManagerRequest & {
+      readonly acpSessionId?: string;
+      readonly requestId: string;
+      readonly turnId: number;
+      readonly optionId: string | null;
+    },
+  ): Promise<unknown>;
+  waitForTurn?(request: AcpManagerRequest): Promise<unknown>;
+}
+
+/** The durable session binding the Host keeps per Agent. */
+export interface AcpBinding {
+  readonly id: string;
+  readonly userId: string;
+  readonly device: string;
+  readonly dshSessionId: string;
+  readonly engine: string;
+  readonly modelId: string | null;
+  readonly displayName: string | null;
+  'readonly'?: boolean;
+  readonly state?: string;
+  readonly initialize?: {
+    readonly agentCapabilities?: {
+      readonly promptCapabilities?: { readonly image?: boolean };
+    };
+  };
+}
+
+/** Permission knobs the core preset wrote for one session. */
+export interface AcpPermissionKnobs {
+  readonly approval: 'ask' | 'never' | null;
+  readonly sandbox: string | null;
+}
+
+/** One event the manager forwards to subscribed drivers. */
+export type AcpManagerEvent =
+  | { readonly id: string; readonly type: 'session_update'; readonly data: AcpSessionUpdate }
+  | { readonly id: string; readonly type: 'permission_requested'; readonly data: AcpPermissionRequest }
+  | {
+      readonly id: string;
+      readonly type: 'permission_resolved';
+      readonly data: { readonly requestId: string; readonly optionId?: string | null; readonly reason?: string };
+    }
+  | { readonly id: string; readonly type: 'turn_finished'; readonly data: AcpPromptResult }
+  | { readonly id: string; readonly type: 'turn_error' | 'disconnected'; readonly data: { readonly message: string } }
+  | { readonly id: string; readonly type: 'session_ready' | 'model_confirmed' | 'initialized'; readonly data: unknown };
+
+/** One approval the Host's approval service answers. */
+export interface AcpApprovalRequest {
+  readonly agent: unknown;
+  readonly toolName: string;
+  readonly callId?: Llm.ToolCallId;
+  readonly reason: string;
+  readonly signal: AbortSignal;
+}
+
+/** Runtime helpers the Host binds to its own core instances. */
+export interface AcpRuntimeFacilities {
+  readonly AssistantStreamAccumulator: typeof Llm.AssistantStreamAccumulator;
+  readonly BlockAssembler: typeof Llm.BlockAssembler;
+  readonly createAssistantMessage: typeof Llm.createAssistantMessage;
+  readonly createToolResultMessage: typeof Llm.createToolResultMessage;
+  /** Diagnostic records; the Host's wrapper validates its own record schema. */
+  readonly appendPluginRecord: (session: AcpSessionPort, type: string, data: unknown) => unknown;
+}
+
+/** The Host bundle injected into the driver provider (built in `mainchat-host.ts`). */
+export interface AcpDriverDependencies {
+  readonly manager: AcpManagerFacade;
+  readonly lookupBinding: (id: string) => AcpBinding | undefined;
+  readonly permissionKnobs?: (session: AcpSessionPort) => AcpPermissionKnobs | undefined;
+  readonly releaseBinding?: (binding: AcpBinding) => Promise<unknown> | unknown;
+  readonly requestApproval: (request: AcpApprovalRequest) => Promise<string>;
+  readonly readImage?: (attachment: AttachmentRef) => Promise<{ readonly data: string; readonly mimeType: string }>;
+  readonly subscribe: (binding: AcpBinding, listener: (event: AcpManagerEvent) => void) => (() => void) | undefined;
+  readonly runtime: AcpRuntimeFacilities;
+}
+
+/** Provider of unpublished drivers, as the Host's AgentLoop expects it. */
+export interface AcpDriverProvider {
+  create(input: AcpDriverInput): AcpAgentDriver;
+}
+
+/** Lifecycle phase of this driver (`maintenance` stays public `idle`). */
+export type AcpPhase = 'idle' | 'running' | 'maintenance';
+
+const COPILOT_RETRY_NOTICE = 'Info: Response was interrupted due to a server error. Retrying...';
+const PROMPT_TEXT_LIMIT = 32000;
+/** Raster formats the durable attachment service admits. */
+export const IMAGE_MEDIA_TYPES: readonly string[] = Object.freeze(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+/**
+ * Transient credential failures the subscription CLI renews on its own: the
+ * request racing the renewal window fails once with 401 and the next succeeds.
+ * Matched against the redacted diagnostic text only.
+ */
+const AUTHN_REQUIRED = /authentication (?:is )?required|login required|not authenticated|invalid authentication|待登录|需要登录/i;
+const AUTH_CONTEXT = /unauthori[sz]ed|unauthenticated|access token|bearer|credential|authentication failed|auth(?:entication)? (?:error|failed)|(?:token|credential|auth(?:entication)?)[^.]{0,32}expir/i;
+/**
+ * Whether one engine error is the transient credential-renewal race that is
+ * safe to retry. Login-required errors are excluded first, and a bare `401`
+ * outside an authentication context (a file name, a tool exit code) is not an
+ * auth failure. Callers additionally require the failed attempt to have produced
+ * no output and no tool call, because a retry replays the whole prompt.
+ * @param message - redacted diagnostic text.
+ * @returns true only for a real 401 in an authentication context; a bare
+ *   token-expiry phrase without the status is not retried.
+ */
+export function isCredentialRenewalFailure(message: unknown): boolean {
+  const text = String(message ?? '');
+  if (!text || AUTHN_REQUIRED.test(text)) return false;
+  return /(?:^|[^0-9])401(?:[^0-9]|$)/.test(text) && AUTH_CONTEXT.test(text);
+}
+
+const clone = <T>(value: T): T => structuredClone(value);
+const unsupported = (_feature: string): Error => new Error('当前订阅暂不支持此操作，请在本回合结束后发送普通消息。');
+// JSON boundary: prompt parts arrive as foreign objects, so the tag is read off
+// an opaque value. The image guard keeps the open wire members (`mediaType`,
+// `attachment`) because the same predicate serves the admitted message and the
+// wire prompt policy.
+const isTextBlock = (block: unknown): block is Llm.TextBlock =>
+  (block as { type?: unknown } | null | undefined)?.type === 'text';
+const isImageBlock = (block: unknown): block is Llm.ImageBlock & AcpPromptContentPart =>
+  (block as { type?: unknown } | null | undefined)?.type === 'image';
+
+/**
+ * Validate one admitted user message and expose its text and image blocks.
+ *
+ * ACP prompts carry `text` and `image` content. The durable message the driver
+ * receives has already been admitted by the Host, so an image block holds a
+ * durable attachment reference instead of encoded bytes.
+ *
+ * @param message - inbox message supplied by the Host.
+ * @returns validated parts.
+ */
+export function readUserMessage(message: Llm.UserMessage): AcpUserMessage {
+  if (!message || message.role !== 'user' || typeof message.id !== 'string' || !Array.isArray(message.content) || !message.content.length) {
+    throw new Error('消息格式无效，请重新发送。');
+  }
+  const texts: string[] = [];
+  const images: Llm.ImageBlock[] = [];
+  for (const block of message.content) {
+    if (isTextBlock(block)) {
+      if (typeof block.text !== 'string') throw new Error('消息格式无效，请重新发送。');
+      texts.push(block.text);
+      continue;
+    }
+    if (isImageBlock(block)) {
+      if (!block.attachment || typeof block.attachment.attachmentId !== 'string' || !IMAGE_MEDIA_TYPES.includes(block.attachment.mediaType)) {
+        throw new Error('消息格式无效，请重新发送。');
+      }
+      images.push(block);
+      continue;
+    }
+    throw new Error('此订阅当前仅支持文字与图片输入。');
+  }
+  const text = texts.join('\n');
+  if (!text.trim() && !images.length) throw new Error('请输入 1–32000 个字符。');
+  if (text.length > PROMPT_TEXT_LIMIT) throw new Error('请输入 1–32000 个字符。');
+  return { text, images, content: message.content };
+}
+
+/**
+ * Prompt policy shared with the Host's `validatePrompt`, covering both the wire
+ * form (encoded image upload) and the admitted form (durable reference).
+ *
+ * @param content - immutable prompt policy seat.
+ * @param capabilities - whether the bound engine declared image input.
+ * @returns completion after validation; throws the user-facing rejection.
+ */
+export function validatePromptContent(
+  content: readonly AcpPromptContentPart[],
+  capabilities: { readonly images?: boolean } = {},
+): void {
+  const images = capabilities.images !== false;
+  if (!Array.isArray(content) || !content.length) throw new Error('请输入 1–32000 个字符。');
+  const texts: string[] = [];
+  let count = 0;
+  for (const part of content) {
+    if (isTextBlock(part)) {
+      if (typeof part.text !== 'string') throw new Error('消息格式无效，请重新发送。');
+      texts.push(part.text);
+      continue;
+    }
+    if (isImageBlock(part)) {
+      if (!images) throw new Error('当前订阅未声明图片输入能力，请移除图片后重试。');
+      if (!IMAGE_MEDIA_TYPES.includes(part.mediaType ?? part.attachment?.mediaType)) throw new Error('图片格式不受支持，请使用 PNG、JPEG、WebP 或 GIF。');
+      count += 1;
+      continue;
+    }
+    throw new Error('此订阅当前仅支持文字与图片输入。');
+  }
+  const text = texts.join('\n');
+  if (!text.trim() && !count) throw new Error('请输入 1–32000 个字符。');
+  if (text.length > PROMPT_TEXT_LIMIT) throw new Error('请输入 1–32000 个字符。');
+}
+
+/**
+ * Convert one admitted user message into `session/prompt` content blocks.
+ *
+ * @param message - admitted inbox message.
+ * @param options - attachment reader and engine capability.
+ * @returns ACP prompt blocks in the order the engine receives them.
+ */
+export async function acpPromptContent(
+  message: Llm.UserMessage,
+  { readImage, images = true }: AcpPromptContentOptions = {},
+): Promise<AcpPromptBlock[]> {
+  const { text, images: blocks } = readUserMessage(message);
+  const content: AcpPromptBlock[] = text.length ? [{ type: 'text', text }] : [];
+  if (!blocks.length) return content;
+  if (!images) throw new Error('当前订阅未声明图片输入能力，请移除图片后重试。');
+  if (typeof readImage !== 'function') throw new Error('图片附件读取不可用，请仅发送文字内容。');
+  for (const block of blocks) {
+    let stored: { readonly data: string; readonly mimeType: string };
+    try {
+      stored = await readImage(block.attachment);
+    } catch (error) {
+      throw new Error(`图片读取失败：${diagnosticMessage(error)}`);
+    }
+    if (!stored || typeof stored.data !== 'string' || !stored.data.length) throw new Error('图片读取失败，请重新上传后重试。');
+    content.push({ type: 'image', data: stored.data, mimeType: stored.mimeType });
+  }
+  return content;
+}
+
+/**
+ * Conservative output-token estimate for one attempt that settled before the
+ * turn reported its total. It deliberately under-counts: the turn's final
+ * attempt absorbs the remainder, so the aggregate stays exact while no earlier
+ * attempt claims more than the engine billed.
+ */
+function estimatedTokens(text: string): number {
+  return Math.max(0, Math.floor(text.length / 4));
+}
+
+const countOf = (value: number): number | undefined => (Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined);
+
+/**
+ * Normalize one engine-reported turn usage into the native disjoint buckets.
+ *
+ * ACP engines report `{inputTokens, outputTokens, cachedReadTokens,
+ * cachedWriteTokens, thoughtTokens, totalTokens}`. A provider that folds cache
+ * traffic into its prompt count is folded back out, because native accounting
+ * treats `inputTokens` as uncached input only and `totalTokens` decides which
+ * reading a report uses.
+ *
+ * @param raw - `usage` from the ACP prompt response.
+ * @returns normalized usage, or undefined when unreported.
+ */
+export function normalizeTurnUsage(raw: AcpTurnUsage | null | undefined): AcpNormalizedUsage | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const outputTokens = countOf(Number(raw.outputTokens ?? 0));
+  const reportedInput = countOf(Number(raw.inputTokens ?? 0));
+  const cacheReadTokens = countOf(Number(raw.cachedReadTokens ?? raw.cacheReadTokens ?? 0));
+  const cacheWriteTokens = countOf(Number(raw.cachedWriteTokens ?? raw.cacheWriteTokens ?? 0));
+  const thoughtTokens = countOf(Number(raw.thoughtTokens ?? raw.reasoningTokens ?? 0));
+  const totalTokens = countOf(Number(raw.totalTokens));
+  if (outputTokens === undefined || reportedInput === undefined) return undefined;
+  // Both counters were rounded from `Number(x ?? 0)`, so they are present here;
+  // a non-numeric engine value stays `undefined` and every comparison below is
+  // false, exactly as before.
+  const cached = cacheReadTokens! + cacheWriteTokens!;
+  // A disjoint report sums to totalTokens; a folded one reports the cache inside
+  // the prompt count, so the same sum disagrees and the cache is subtracted out.
+  const folded = cached > 0 && totalTokens !== undefined && totalTokens === reportedInput + outputTokens && totalTokens !== reportedInput + cached + outputTokens;
+  const inputTokens = folded ? Math.max(0, reportedInput - cached) : reportedInput;
+  return {
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    reasoningTokens: Math.min(thoughtTokens ?? 0, outputTokens),
+    totalTokens: totalTokens ?? inputTokens + cached + outputTokens,
+    // Context occupancy counts the prompt the engine actually holds, which both
+    // engines report as the prompt count before any cache accounting.
+    promptTokens: reportedInput,
+  };
+}
+
+/** Usage carried by an attempt that reports only its own streamed share. */
+const shareUsage = (tokens: number): Llm.TokenUsage => ({ inputTokens: 0, outputTokens: tokens, totalTokens: tokens });
+
+/**
+ * Build the instruction a steered turn resends.
+ *
+ * The interruption leads and the instruction it interrupted follows, because
+ * the cancelled ACP turn kept the original request only in the engine's own
+ * context. The interrupted message's images travel with the merged prompt so the
+ * engine receives the same request again as one prompt.
+ *
+ * @param interruption - admitted interruption message.
+ * @param interrupted - the user message whose turn was cancelled.
+ * @returns user message for the next turn.
+ */
+function mergedSteer(interruption: Llm.UserMessage, interrupted: Llm.UserMessage | null): Llm.UserMessage {
+  const content = [...interruption.content];
+  if (interrupted && typeof interrupted === 'object') {
+    const original = readUserMessage(interrupted);
+    if (original.text.length) content.push({ type: 'text', text: `【被打断的原始指令】\n${original.text}` });
+    content.push(...original.images);
+  }
+  return { ...interruption, content };
+}
+
+/** Small durable Inbox facade; projection ownership and validation remain in core. */
+export class AcpInbox {
+  declare readonly read: () => AcpInboxState;
+  declare readonly session: AcpSessionPort;
+  declare readonly dispatch: AcpEventDispatch;
+  declare readonly authorize: () => void;
+  constructor(read: () => AcpInboxState, session: AcpSessionPort, dispatch: AcpEventDispatch, authorize: () => void = () => {}) { this.read = read; this.session = session; this.dispatch = dispatch; this.authorize = authorize; }
+  get nextTurn(): readonly Llm.UserMessage[] { return this.read()['next-turn']; }
+  get nextStep(): readonly Llm.UserMessage[] { return this.read()['next-step']; }
+  get hasPending(): boolean { return this.nextTurn.length > 0 || this.nextStep.length > 0; }
+  splice(target: InboxTarget, start: number, deleteCount: number, inserted: Llm.UserMessage[]): Llm.UserMessage[] { return this.mutate(target, start, deleteCount, inserted, true); }
+  mutate(target: InboxTarget, start: number, deleteCount: number, inserted: Llm.UserMessage[], discard: boolean): Llm.UserMessage[] {
+    this.authorize();
+    if (!['next-turn', 'next-step'].includes(target) || !Array.isArray(inserted)) throw new Error('Invalid ACP inbox splice');
+    if (target === 'next-step' && inserted.length) throw unsupported('steering/context injection');
+    inserted.forEach(readUserMessage);
+    const state = this.read(), list = state[target];
+    let offset = Math.trunc(start); if (Number.isNaN(offset)) offset = 0;
+    offset = offset < 0 ? Math.max(list.length + offset, 0) : Math.min(offset, list.length);
+    const count = Math.min(Math.max(Number.isNaN(Math.trunc(deleteCount)) ? 0 : Math.trunc(deleteCount), 0), list.length - offset);
+    if (!count && !inserted.length) return [];
+    const candidate = list.toSpliced(offset, count, ...inserted);
+    const other = state[target === 'next-turn' ? 'next-step' : 'next-turn'];
+    const ids = new Set<string>();
+    for (const message of [...candidate, ...other]) { if (ids.has(message.id)) throw new Error(`message "${message.id}" is already pending`); ids.add(message.id); }
+    const removed = list.slice(offset, offset + count);
+    const event = this.session.append('agent/inbox/spliced', { target, start: offset, ...(count ? { removedCount: count } : {}), inserted, ...(discard && count ? { outcome: 'canceled' as const } : {}) });
+    if (discard) for (const message of removed) this.dispatch.emit('agent/inbox/discarded', { message });
+    for (const message of event.data.inserted) this.dispatch.emit('agent/inbox/inserted', { message });
+    return removed;
+  }
+  append(target: InboxTarget, message: Llm.UserMessage): void { this.splice(target, Infinity, 0, [message]); }
+  prepend(target: InboxTarget, message: Llm.UserMessage): void { this.splice(target, 0, 0, [message]); }
+  locate(id: Llm.MessageId): { readonly target: InboxTarget; readonly index: number } | undefined { for (const target of ['next-turn', 'next-step'] as const) { const index = this.read()[target].findIndex(m => m.id === id); if (index >= 0) return { target, index }; } }
+  replace(id: Llm.MessageId, message: Llm.UserMessage): boolean { const p = this.locate(id); if (!p) return false; this.splice(p.target, p.index, 1, [message]); return true; }
+  remove(id: Llm.MessageId): boolean { const p = this.locate(id); if (!p) return false; this.splice(p.target, p.index, 1, []); return true; }
+  clear(): void { this.splice('next-step', 0, this.nextStep.length, []); this.splice('next-turn', 0, this.nextTurn.length, []); }
+  claim(turn: number): Llm.UserMessage[] {
+    // Unsupported restored steering is never silently sent as a follow-up.
+    if (this.nextStep.length) throw unsupported('restored steering/context');
+    const messages = this.mutate('next-turn', 0, 1, [], false);
+    for (const message of messages) this.dispatch.emit('agent/inbox/claimed', { message, turn });
+    return messages;
+  }
+}
+
+class LiveAttempt {
+  declare readonly driver: AcpAgentDriver;
+  declare readonly turn: number;
+  declare readonly step: number;
+  declare readonly attemptId: Llm.LlmAttemptId;
+  declare readonly accumulator: Llm.AssistantStreamAccumulator;
+  declare readonly assembler: Llm.BlockAssembler;
+  declare index: number;
+  declare blockIndex: number;
+  declare blockKind: 'text' | 'reasoning' | null;
+  declare blockText: string;
+  declare visible: string;
+  declare ended: boolean;
+  constructor(driver: AcpAgentDriver, turn: number, step: number) {
+    this.driver = driver; this.turn = turn; this.step = step;
+    // The attempt id is an opaque identity the client only compares; brand it
+    // where the published frame joins the Host frame vocabulary.
+    this.attemptId = `${driver.id}:acp:${randomUUID()}` as Llm.LlmAttemptId;
+    this.accumulator = new driver.runtime.AssistantStreamAccumulator();
+    this.assembler = new driver.runtime.BlockAssembler();
+    this.index = 0; this.blockIndex = -1; this.blockKind = null; this.blockText = ''; this.visible = ''; this.ended = false;
+  }
+  /** Estimated output tokens this attempt streamed on its own. */
+  get estimate(): number { return estimatedTokens(this.visible); }
+  emit(frame: DistributiveOmit<AssistantStreamFrame, 'attemptId' | 'revision'>): void { this.driver.dispatch.emit('agent/assistant-stream', { frame: { attemptId: this.attemptId, revision: ++this.driver.revision, ...frame } }); }
+  start(): void { this.emit({ type: 'start', turn: this.turn, step: this.step }); }
+  push(chunk: Llm.StreamChunk): void {
+    const timed = this.accumulator.push({ time: Date.now(), chunk }); this.assembler.push(timed.chunk);
+    this.emit({ type: 'chunk', index: this.index++, time: timed.time, chunk: timed.chunk });
+  }
+  /** Whether this attempt streamed any block (text or reasoning). */
+  get empty(): boolean { return this.blockIndex < 0; }
+  closeBlock(): void {
+    // `blockKind` only ever holds the two streamable text kinds; the assembler
+    // keys on the same literal, so the pair narrows at this seam.
+    if (this.blockKind !== null) this.push({ type: 'block-end', index: this.blockIndex, block: { type: this.blockKind, text: this.blockText } as Llm.ContentBlock });
+    this.blockKind = null; this.blockText = '';
+  }
+  text(kind: 'text' | 'reasoning', text: string): void {
+    if (kind !== this.blockKind) { this.closeBlock(); this.blockKind = kind; this.blockIndex++; this.push({ type: 'block-start', index: this.blockIndex, blockType: kind }); }
+    this.blockText += text; this.visible += text;
+    this.push({ type: kind === 'reasoning' ? 'reasoning-delta' : 'text-delta', index: this.blockIndex, text });
+  }
+  settle(selection: AcpModelSelection, outcome: AcpAttemptOutcome, usage: Llm.TokenUsage | undefined): void {
+    if (this.ended) return;
+    this.closeBlock();
+    // An attempt without blocks settles as `assistant/attempt`, whose usage
+    // rides the embedded stream; that is where the token folds read it. A
+    // tool-only step still needs a sample or the turn's usage becomes unprovable.
+    if (this.empty && usage !== undefined) this.push({ type: 'usage', usage });
+    const aborted = outcome.kind === 'aborted';
+    // Only the two terminal stream reasons reach here, both without a failure.
+    if (outcome.kind === 'completed' || outcome.kind === 'max-tokens') this.push({ type: 'finish', reason: { kind: outcome.kind === 'max-tokens' ? 'max-tokens' : 'stop' } as Llm.FinishReason });
+    const content = aborted ? this.assembler.interruptedBlocks() : this.assembler.blocks();
+    const stream = this.accumulator.snapshot();
+    let event: AcpAppendedEvent<'assistant/message'> | AcpAppendedEvent<'assistant/attempt'>;
+    try {
+      if ((outcome.kind === 'completed' || outcome.kind === 'max-tokens' || aborted) && content.length) {
+        const message = this.driver.runtime.createAssistantMessage({ content, source: { provider: selection.provider, model: selection.model } });
+        event = this.driver.session.append('assistant/message', { turn: this.turn, step: this.step, message, stream, ...(usage === undefined ? {} : { usage }), ...(aborted ? { interrupted: true as const } : {}) }, { surfaceOp: 'append' });
+      } else event = this.driver.session.append('assistant/attempt', { turn: this.turn, step: this.step, stream });
+    } catch (error) { this.ended = true; this.emit({ type: 'end', index: this.index, outcome: { kind: 'abandoned' } }); throw error; }
+    this.ended = true; this.emit({ type: 'end', index: this.index, outcome: { kind: 'committed', eventType: event.type, seq: event.seq } });
+  }
+}
+
+/**
+ * Step ownership for one subscription turn. Native turns interleave assistant
+ * messages and tool calls as separate steps; the ACP stream is flat, so a tool
+ * call commits the streaming text it followed and opens the next step. This
+ * keeps replayed history in the same order a native conversation shows.
+ */
+class TurnSteps {
+  declare readonly driver: AcpAgentDriver;
+  declare readonly turn: number;
+  declare readonly selection: AcpModelSelection;
+  declare step: number;
+  declare live: LiveAttempt | null;
+  declare hasTool: boolean;
+  declare estimated: number;
+  declare context: AcpContextObservation | null;
+  declare contextWindow: number;
+  constructor(driver: AcpAgentDriver, turn: number, selection: AcpModelSelection) { this.driver = driver; this.turn = turn; this.selection = selection; this.step = 0; this.live = null; this.hasTool = false; this.estimated = 0; this.context = null; this.contextWindow = 0; }
+  open(): void {
+    this.step += 1;
+    this.driver.session.append('step/start', { turn: this.turn, step: this.step });
+    this.live = new LiveAttempt(this.driver, this.turn, this.step);
+    this.live.start();
+    this.hasTool = false;
+  }
+  /** Text after a tool belongs to the next model step, matching native turns. */
+  ensureTextStep(): void {
+    if (this.hasTool) this.split();
+  }
+  /**
+   * Close the streaming attempt and open its successor.
+   *
+   * @param outcome - settlement reason for the committed text.
+   * @returns void
+   */
+  split(outcome: AcpAttemptOutcome = { kind: 'completed' }): void {
+    if (this.live === null || this.live.ended) { if (this.live === null) this.open(); return; }
+    // Empty attempts settle too: a tool-only step must carry a usage sample or
+    // the turn's token accounting cannot be proven.
+    this.settleShare(outcome);
+    this.driver.session.append('step/end', { turn: this.turn, step: this.step });
+    this.live = null; this.open();
+  }
+  /**
+   * Commit the streaming attempt with its own estimated output share.
+   *
+   * ACP reports usage once per turn while native accounting bills each attempt,
+   * so an attempt that ends before the turn reports keeps an estimate whose sum
+   * the final attempt corrects against the engine total.
+   *
+   * @param outcome - settlement reason.
+   * @returns void
+   */
+  settleShare(outcome: AcpAttemptOutcome): void {
+    const share = this.live!.estimate;
+    this.estimated += share;
+    this.live!.settle(this.selection, outcome, shareUsage(share));
+  }
+  /**
+   * Close the turn's last attempt with the engine-reported total.
+   *
+   * The prompt side becomes the engine's current context occupancy, so the
+   * client's context meter reads the live window share rather than the billing
+   * aggregate; the residual output is what the earlier estimates did not cover.
+   *
+   * @param outcome - settlement reason.
+   * @param usage - normalized engine usage for the turn.
+   * @param contextTokens - engine-reported live context tokens.
+   * @returns void
+   */
+  close(outcome: AcpAttemptOutcome, usage?: AcpNormalizedUsage, contextTokens?: number): void {
+    if (this.live === null) return;
+    if (!this.live.ended) {
+      if (usage === undefined) this.settleShare(outcome);
+      else {
+        const prompt = Math.max(0, Math.round(contextTokens ?? usage.promptTokens ?? usage.inputTokens));
+        const output = Math.max(0, usage.outputTokens - this.estimated);
+        this.live.settle(this.selection, outcome, { inputTokens: prompt, outputTokens: output, totalTokens: prompt + output });
+      }
+    }
+    this.driver.session.append('step/end', { turn: this.turn, step: this.step });
+    this.live = null;
+  }
+  /**
+   * Record the engine's live context observation and publish the window once.
+   *
+   * The client derives occupancy from `request/context.contextWindow`, which a
+   * native turn writes from its request header; ACP reports the same capacity as
+   * `usage_update.size`, so the driver writes the equivalent durable record.
+   *
+   * @param update - ACP `usage_update` payload.
+   * @returns void
+   */
+  observeContext(update: AcpUsageUpdate): void {
+    const used = Number(update?.used);
+    const size = Number(update?.size);
+    if (!Number.isFinite(used) || used < 0) return;
+    this.context = Number.isFinite(size) && size > 0 ? { used, size } : { used };
+    if (!Number.isFinite(size) || size <= 0 || this.contextWindow === size) return;
+    this.contextWindow = size;
+    this.driver.session.append('request/context', {
+      provider: this.selection.provider,
+      model: this.selection.model,
+      contextWindow: Math.round(size),
+    });
+  }
+  toolCall(update: AcpToolCallUpdate, seen: Set<Llm.ToolCallId>): void {
+    if (seen.has(update.toolCallId)) return;
+    seen.add(update.toolCallId);
+    this.hasTool = true;
+    this.driver.session.append('tool/call', {
+      turn: this.turn, step: this.step, callId: update.toolCallId,
+      name: nativeToolName(update), arguments: nativeArguments(update),
+    });
+  }
+  toolResult(update: AcpToolCallUpdate, settled: Set<Llm.ToolCallId>): void {
+    if (settled.has(update.toolCallId)) return;
+    settled.add(update.toolCallId);
+    const message = this.driver.runtime.createToolResultMessage({
+      callId: update.toolCallId,
+      content: toolResultBlocks(update),
+      isError: update.status === 'failed',
+    });
+    this.driver.session.append('tool/result', { turn: this.turn, step: this.step, message }, { surfaceOp: 'append' });
+  }
+}
+
+/** External execution: never calls ctx.llm, context assembly, or native tool dispatch. */
+export class AcpAgentDriver {
+  declare readonly id: SessionId;
+  declare readonly options: AcpAgentOptions;
+  declare readonly session: AcpSessionPort;
+  declare readonly runtime: AcpRuntimeFacilities;
+  declare readonly dependencies: AcpDriverDependencies;
+  declare readonly scope: AcpScope;
+  declare readonly ctx: AcpDriverContext;
+  declare readonly dispatch: AcpEventDispatch;
+  declare readonly projections: AcpProjections;
+  declare readonly inbox: AcpInbox;
+  declare lastTurn: number;
+  declare phase: AcpPhase;
+  declare activityDone: Promise<void>;
+  declare revision: number;
+  declare steerRequest: { readonly message: Llm.UserMessage } | null;
+  declare turnMessage: Llm.UserMessage | null;
+  declare turnHadTool: boolean;
+  declare binding: AcpBinding | undefined;
+  declare disposed: boolean;
+  declare model: AcpModel;
+  declare abort: AbortController | null | undefined;
+  declare wakeRequested: boolean | undefined;
+  declare disposal: Promise<void> | undefined;
+  constructor(input: AcpDriverInput, dependencies: AcpDriverDependencies) {
+    for (const name of ['createScope', 'agentEvents'] as const) {
+      if (typeof input?.runtime?.[name] !== 'function') throw new Error(`ACP driver requires a Host that supplies input.runtime.${name}; upgrade DSH Host to a version with AgentDriverInput.runtime`);
+    }
+    Object.assign(this, { id: input.id, options: input.options, session: input.session, runtime: dependencies.runtime, dependencies });
+    this.scope = input.runtime.createScope(this); this.ctx = this.scope.ctx;
+    this.dispatch = input.runtime.agentEvents(this);
+    this.projections = input.projections;
+    this.inbox = new AcpInbox(input.projections.inbox, this.session, this.dispatch, () => this.assertWritable());
+    this.lastTurn = input.lastTurn; this.phase = 'idle'; this.activityDone = Promise.resolve(); this.revision = 0;
+    this.steerRequest = null; this.turnMessage = null; this.turnHadTool = false;
+    this.binding = dependencies.lookupBinding(input.id);
+    this.readonly = !this.binding || this.binding.readonly || this.binding.state === 'archived';
+    this.disposed = false;
+    this.model = {
+      current: () => {
+        const state = this.projections.modelSelection();
+        const recorded = state.pending ?? state.lastUsed;
+        if (recorded) return { ...recorded };
+        if (this.binding?.modelId) return { execution: 'acp', provider: `acp:${this.binding.engine}`, model: this.binding.modelId, displayName: this.binding.displayName };
+        return this.options.provider && this.options.model ? { execution: 'acp', provider: this.options.provider, model: this.options.model } : undefined;
+      },
+      // Only called by Host after setModel confirmation. This path does not perform RPC.
+      select: selection => {
+        this.assertWritable();
+        const b = this.dependencies.lookupBinding(this.id);
+        if (!b || b.modelId !== selection.model || `acp:${b.engine}` !== selection.provider || !b.displayName || selection.reasoningEffort !== undefined) throw new Error('模型尚未确认，请重新选择后再发送。');
+        const confirmed = { execution: 'acp' as const, provider: `acp:${b.engine}`, model: b.modelId, displayName: b.displayName };
+        this.session.append('execution/model-confirmed', confirmed);
+      },
+    };
+  }
+  get status(): AgentStatus { return this.phase === 'running' ? 'running' : 'idle'; }
+  assertWritable(): void {
+    const current = this.dependencies.lookupBinding(this.id);
+    if (this.disposed) throw new Error('此对话已结束，请新建对话继续。');
+    // `readonly` already covers a missing binding, so `this.binding.id` below is
+    // only reached for a driver that had one at construction.
+    if (this.readonly || !current || current.id !== this.binding!.id || current.readonly || current.state === 'archived') throw new Error('此对话仅保留历史记录，请新建对话继续。');
+  }
+  /** Permission knobs the core preset wrote for this exact session. */
+  permissionKnobs(): AcpPermissionKnobs {
+    try {
+      const knobs = this.dependencies.permissionKnobs?.(this.session);
+      if (knobs) return { approval: knobs.approval ?? null, sandbox: knobs.sandbox ?? null };
+    } catch {
+      // A projection miss falls back to the durable log below.
+    }
+    const events = this.session.snapshotEvents?.() ?? this.session.ownEvents?.() ?? [];
+    return sessionPermission(events);
+  }
+  setPhase(phase: AcpPhase): void { const previous = this.status; this.phase = phase; if (previous !== this.status) this.dispatch.emit('agent/status', { status: this.status }); }
+  /** Whether the bound engine declared image prompt input. */
+  get imageCapable(): boolean {
+    const binding = this.dependencies.lookupBinding(this.id) ?? this.binding;
+    return binding?.initialize?.agentCapabilities?.promptCapabilities?.image === true;
+  }
+  send(message: Llm.UserMessage, target: InboxTarget, wakeup: boolean): void {
+    this.assertWritable(); if (target !== 'next-turn') throw unsupported('steering/context injection'); readUserMessage(message);
+    this.inbox.append('next-turn', message);
+    if (wakeup) { this.wakeRequested = true; if (this.phase === 'idle') this.wake(); }
+  }
+  followup(message: Llm.UserMessage): void { this.send(message, 'next-turn', true); }
+  /**
+   * Interrupt the active subscription turn and resend one merged instruction.
+   *
+   * ACP has no in-turn steering, so the user's interruption cancels the current
+   * turn and the driver requeues the interruption together with the instruction
+   * it interrupted. Partial output already streamed stays in history as an
+   * interrupted attempt, and exactly one resend follows this call.
+   *
+   * @param message - admitted interruption message.
+   * @returns void
+   */
+  steer(message: Llm.UserMessage): void {
+    this.assertWritable();
+    readUserMessage(message);
+    if (this.phase !== 'running' || this.abort === null) { this.followup(message); return; }
+    if (this.steerRequest) throw new Error('插话正在处理中，请稍后重试。');
+    this.steerRequest = { message };
+    // `phase === 'running'` is only entered together with a fresh controller.
+    this.abort!.abort({ kind: 'user', reason: 'steer' });
+  }
+  inject(): void { throw unsupported('automatic DSH context injection'); }
+  cancel(cause: AgentCancelCause = { kind: 'user' }, options: CancelOptions = {}): void {
+    // A user stop while an interrupted turn waits to be resent must win: clearing
+    // the pending steer prevents the wake loop from issuing another prompt.
+    this.steerRequest = null;
+    try { if (!options.keepInbox && !this.readonly && !this.disposed) { this.wakeRequested = false; this.inbox.clear(); } }
+    finally {
+      if (cause.kind === 'disposed') this.disposed = true;
+      this.abort?.abort(cause);
+      if (cause.kind === 'disposed' && !this.disposal) {
+        // Core awaits whenIdle before releasing the scope/persistence writer.
+        // Capture the activity, never recursively await whenIdle from cleanup.
+        this.disposal = this.activityDone.then(async () => {
+          if (!this.readonly && this.binding) await this.dependencies.releaseBinding?.(this.binding);
+        });
+        this.disposal.catch(() => {}); // whenIdle preserves cleanup failures for the owner.
+      }
+    }
+  }
+  async whenIdle(): Promise<void> { let active: Promise<void>; do { await (active = this.activityDone); } while (active !== this.activityDone); await this.disposal; }
+  runMaintenance<T>(job: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    if (this.phase !== 'idle') throw new Error('请等待当前回合结束后重试。');
+    this.abort = new AbortController(); const controller = this.abort;
+    this.setPhase('maintenance');
+    const done = Promise.withResolvers<void>(); this.activityDone = done.promise;
+    return (async () => { try { return await job(controller.signal); } finally {
+      this.abort = null; this.setPhase('idle'); if (!this.disposed && this.wakeRequested && this.inbox.hasPending) this.wake(); done.resolve();
+    } })();
+  }
+  wake(): void {
+    if (this.disposed || this.phase !== 'idle') return;
+    this.assertWritable(); this.wakeRequested = false; this.abort = new AbortController(); this.setPhase('running');
+    const done = Promise.withResolvers<void>(); this.activityDone = done.promise;
+    const run = async (): Promise<void> => {
+      try {
+        do {
+          this.steerRequest = null;
+          // Phase `running` always carries the controller armed right above.
+          const signal = this.abort!.signal;
+          await this.turn(signal);
+          // The field was reset at the loop start; read it back after the turn at
+          // its declared type.
+          const steer = this.steerRequest as { readonly message: Llm.UserMessage } | null;
+          this.steerRequest = null;
+          if (steer) {
+            // One resend per interruption. After a tool call the original
+            // instruction is NOT replayed: it may have produced side effects.
+            if (this.turnHadTool) this.runtime.appendPluginRecord(this.session, 'plugin:acp/diagnostic', {
+              turn: this.lastTurn, step: 1, engine: this.binding?.engine, kind: 'steer-replay-skipped', reason: 'tool-effect',
+            });
+            this.inbox.prepend('next-turn', mergedSteer(steer.message, this.turnHadTool ? null : this.turnMessage));
+            this.abort = new AbortController();
+            continue;
+          }
+          if (signal.aborted) break;
+          this.abort = new AbortController();
+        } while (this.inbox.nextTurn.length && !this.disposed);
+      } catch (error) { this.dispatch.emit('agent/error', { turn: this.lastTurn, step: 1, error }); }
+      finally {
+        this.abort = null; this.setPhase('idle');
+        if (!this.disposed && this.wakeRequested && this.inbox.hasPending) this.wake();
+        done.resolve();
+      }
+    };
+    // Match native ownership attribution without requiring a native model/tool runtime.
+    const work = this.ctx.agents?.withInitiator ? this.ctx.agents.withInitiator(this, run) : run();
+    Promise.resolve(work).catch(error => { this.dispatch.emit('agent/error', { turn: this.lastTurn, step: 0, error }); done.resolve(); });
+  }
+  async turn(signal: AbortSignal): Promise<void> {
+    this.turnHadTool = false;
+    const turn = ++this.lastTurn;
+    this.session.append('turn/start', { turn });
+    let outcome: AcpTurnOutcome = { kind: 'completed' }, steps: TurnSteps | undefined;
+    try {
+      signal.throwIfAborted(); this.assertWritable();
+      const [message] = this.inbox.claim(turn);
+      if (!message) return;
+      this.turnMessage = message;
+      const selection = this.model.current();
+      const b = this.dependencies.lookupBinding(this.id);
+      if (!selection || selection.model !== b!.modelId || selection.provider !== `acp:${b!.engine}`) throw new Error('模型选择尚未同步，请重新选择后再发送。');
+      const prompt = await acpPromptContent(message, { readImage: this.dependencies.readImage, images: this.imageCapable });
+      this.session.append('user/message', message, { surfaceOp: 'append' });
+      steps = new TurnSteps(this, turn, selection);
+      steps.open();
+      const result = await this.execute(b!, prompt, signal, steps);
+      signal.throwIfAborted();
+      if (result.stopReason === 'max_tokens') outcome = { kind: 'max-tokens' };
+      else if (result.stopReason === 'cancelled' || result.stopReason === 'refusal') outcome = { kind: 'aborted', reason: { kind: 'user' } };
+      const usage = normalizeTurnUsage(result.usage);
+      if (usage) {
+        // The engine's own counters stay auditable without entering the token
+        // accounting the client reads (cache traffic is turn-scoped, not live context).
+        this.runtime.appendPluginRecord(this.session, 'plugin:acp/diagnostic', {
+          turn, step: steps.step, engine: b!.engine, kind: 'usage', usage: clone(result.usage), context: steps.context ?? null,
+        });
+      }
+      steps.close(outcome, usage, steps.context?.used);
+    } catch (error) {
+      const cause = signal.aborted ? signal.reason : null;
+      if (!cause) this.runtime.appendPluginRecord(this.session, 'plugin:acp/diagnostic', { turn, step: steps?.step ?? 1, kind: 'turn-error', message: diagnosticMessage(error) });
+      outcome = cause ? { kind: 'aborted', reason: ['user', 'parent', 'disposed'].includes(cause.kind) ? { kind: cause.kind } : { kind: 'hook', reason: String(cause.reason ?? 'cancelled') } }
+        : { kind: 'error', error: { code: 'UNKNOWN', message: subscriptionFailure(error) } };
+      try { steps?.close(outcome); } catch {
+        // The settlement above already owns the failure; do not mask the turn reason.
+      }
+      if (!signal.aborted) throw new Error(subscriptionFailure(error));
+    } finally {
+      try { this.session.append('turn/end', { turn, reason: outcome }); }
+      catch (error) { if (!signal.aborted) throw error; }
+    }
+  }
+  async execute(binding: AcpBinding, prompt: readonly AcpPromptBlock[], signal: AbortSignal, steps: TurnSteps): Promise<AcpPromptResult> {
+    const request = { id: binding.id, userId: binding.userId, device: binding.device, dshSessionId: this.id };
+    const seenCalls = new Set<Llm.ToolCallId>(), settledCalls = new Set<Llm.ToolCallId>();
+    const promptText = prompt.filter(block => block.type === 'text').map(block => block.text).join('\n');
+    let attempts = 0;
+    // A retry replays the prompt. It is only safe when the failed attempt produced
+    // no visible output and no tool call, because either one can be a side effect.
+    const attemptSafety = { tool: false, output: false, permission: false };
+    const runAttempt = async (): Promise<AcpPromptResult> => {
+      attemptSafety.tool = false; attemptSafety.output = false; attemptSafety.permission = false;
+      const terminal = Promise.withResolvers<AcpPromptResult>(); const approvals = new Map<string, AbortController>(); let ended = false, promptStarted = false, cancelWork: Promise<unknown> | undefined;
+      // Copilot emits this exact service notice without a messageId, then starts
+      // its actual reply with an identified chunk. Buffer until that boundary is
+      // confirmed: no general no-ID/Info filter, and quoted user content wins.
+      const pendingNotices: AcpMessageChunkUpdate[] = []; let hasReplyText = false;
+      const current = () => steps.live;
+      const flushNotices = () => {
+        for (const update of pendingNotices.splice(0)) { steps.ensureTextStep(); current()?.text('text', update.content.text); attemptSafety.output = true; }
+      };
+      const writeText = (update: AcpMessageChunkUpdate) => {
+        const candidate = binding.engine === 'copilot' && !hasReplyText &&
+          !Object.hasOwn(update, 'messageId') && update.content.text === COPILOT_RETRY_NOTICE &&
+          !promptText.includes(COPILOT_RETRY_NOTICE);
+        if (candidate) { pendingNotices.push(clone(update)); return; }
+        if (pendingNotices.length && typeof update.messageId === 'string' && update.messageId.length && update.content.text.length) {
+          for (const notice of pendingNotices.splice(0)) this.runtime.appendPluginRecord(this.session, 'plugin:acp/diagnostic', {
+            turn: steps.turn, step: steps.step, engine: binding.engine, kind: 'upstream-retry', update: notice, nextMessageId: update.messageId,
+          });
+        } else flushNotices();
+        if (update.content.text.length) hasReplyText = true;
+        steps.ensureTextStep(); current()?.text('text', update.content.text); attemptSafety.output = true;
+      };
+      const finish = (error: unknown, result?: AcpPromptResult) => { if (ended) return; flushNotices(); ended = true; for (const c of approvals.values()) c.abort(); error ? terminal.reject(error) : terminal.resolve(result!); };
+      const stop = this.dependencies.subscribe(binding, event => {
+        if (event.id !== binding.id || ended) return;
+        try {
+          if (event.type === 'session_update') {
+            const update = event.data;
+            if ((update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk') && update.content?.type === 'text') {
+              if (update.sessionUpdate === 'agent_message_chunk') writeText(update);
+              else { flushNotices(); steps.ensureTextStep(); current()?.text('reasoning', update.content.text); attemptSafety.output = true; }
+            } else if (update.sessionUpdate === 'tool_call') {
+              attemptSafety.tool = true; this.turnHadTool = true;
+              flushNotices();
+              // A tool call ends the text that introduced it; the row opens in the
+              // next step so replay interleaves exactly like a native turn.
+              steps.split();
+              steps.toolCall(update, seenCalls);
+            } else if (update.sessionUpdate === 'tool_call_update') {
+              attemptSafety.tool = true; this.turnHadTool = true;
+              flushNotices();
+              if (isSettledToolCall(update)) steps.toolResult(update, settledCalls);
+            } else if (update.sessionUpdate === 'usage_update') {
+              // The engine's live window share; also the denominator the client
+              // needs for its context meter.
+              steps.observeContext(update);
+            }
+          } else if (event.type === 'permission_requested') {
+            attemptSafety.permission = true;
+            flushNotices();
+            const controller = new AbortController(); approvals.set(event.data.requestId, controller);
+            // A subscription preset that grants tools without prompts (approval `never` on
+            // an unrestricted sandbox) must stay silent here as well, or the same session
+            // asks on every call; an `ask` policy stays re-checked per call even when the
+            // sandbox is `danger-full-access`.
+            const decision = autoAllows(this.permissionKnobs()) ? this.grant(binding, event.data) : this.permission(binding, event.data, signal, controller.signal);
+            decision.catch(error => {
+              if (ended || signal.aborted || controller.signal.aborted) return;
+              // Reject only this call: a broken answerer must never cancel the turn,
+              // whose visible failure the user did not request.
+              this.runtime.appendPluginRecord(this.session, 'plugin:acp/diagnostic', {
+                turn: steps.turn, step: steps.step, engine: binding.engine, kind: 'permission-error', message: diagnosticMessage(error),
+              });
+              void this.reject(binding, event.data).catch(() => {});
+            }).finally(() => { controller.abort(); approvals.delete(event.data.requestId); });
+          } else if (event.type === 'permission_resolved') approvals.get(event.data.requestId)?.abort();
+          else if (event.type === 'turn_finished') finish(null, event.data);
+          else if (event.type === 'turn_error' || event.type === 'disconnected') finish(new Error(event.data.message));
+        } catch (error) {
+          finish(error);
+        }
+      });
+      const cancel = () => {
+        for (const c of approvals.values()) c.abort();
+        if (promptStarted) cancelWork ??= Promise.resolve(this.dependencies.manager.cancel(request)).catch(error => finish(error));
+      };
+      signal.addEventListener('abort', cancel, { once: true });
+      // Attach immediately; a synchronous event can settle before prompt() returns.
+      terminal.promise.catch(() => {});
+      try {
+        signal.throwIfAborted();
+        // `retry` clears a login-required latch the first 401 may have set: the
+        // CLI renews its own credentials, so the same prompt is attempted again.
+        await this.dependencies.manager.prompt(request, prompt, { retry: attempts > 0 });
+        promptStarted = true;
+        if (signal.aborted) cancel();
+        const result = await terminal.promise;
+        await cancelWork;
+        return result;
+      } finally {
+        // Underlying manager's terminal event precedes its finally/idle transition.
+        await this.dependencies.manager.waitForTurn?.(request);
+        for (const c of approvals.values()) c.abort();
+        signal.removeEventListener('abort', cancel); stop?.();
+      }
+    };
+    for (;;) {
+      try {
+        return await runAttempt();
+      } catch (error) {
+        // A credential renewal window fails the first request with 401; the CLI
+        // refreshes on its own and the next request succeeds. Retry exactly once,
+        // only for a clear auth-renewal error and only when the failed attempt had
+        // no output and no tool call: replaying after either can duplicate effects.
+        const message = diagnosticMessage(error);
+        const safe = !attemptSafety.tool && !attemptSafety.output && !attemptSafety.permission;
+        if (attempts > 0 || signal.aborted || !isCredentialRenewalFailure(message) || !safe) {
+          if (!safe) this.runtime.appendPluginRecord(this.session, 'plugin:acp/diagnostic', {
+            turn: steps.turn, step: steps.step, engine: binding.engine, kind: 'credential-retry-skipped',
+            reason: attemptSafety.tool ? 'tool-effect' : attemptSafety.permission ? 'permission-effect' : 'visible-output', message,
+          });
+          throw error;
+        }
+        attempts += 1;
+        this.runtime.appendPluginRecord(this.session, 'plugin:acp/diagnostic', {
+          turn: steps.turn, step: steps.step, engine: binding.engine, kind: 'credential-retry', message: diagnosticMessage(error),
+        });
+        if (steps.live !== null && !steps.live.ended && !steps.live.empty) steps.split({ kind: 'aborted', reason: { kind: 'error' } });
+      }
+    }
+  }
+  async approve(binding: AcpBinding, pending: AcpPermissionRequest, optionId: string | null): Promise<void> {
+    const request = { id: binding.id, userId: binding.userId, device: binding.device, dshSessionId: this.id };
+    const current = await this.dependencies.manager.snapshot(request);
+    await this.dependencies.manager.approve({ ...request, acpSessionId: current.acpSessionId, requestId: pending.requestId, turnId: pending.turnId, optionId });
+  }
+  /** Grant one CLI request silently for a session whose preset does not prompt. */
+  grant(binding: AcpBinding, pending: AcpPermissionRequest): Promise<void> {
+    return this.approve(binding, pending, pending.options.find(o => o.kind === 'allow_once')?.optionId ?? null);
+  }
+  /** Refuse one CLI request without touching the running turn. */
+  reject(binding: AcpBinding, pending: AcpPermissionRequest): Promise<void> {
+    return this.approve(binding, pending, pending.options.find(o => o.kind === 'reject_once')?.optionId ?? null);
+  }
+  async permission(binding: AcpBinding, pending: AcpPermissionRequest, turnSignal: AbortSignal, requestSignal: AbortSignal): Promise<void> {
+    const remaining = pending.expiresAt - Date.now(); if (remaining <= 0) return;
+    const signal = AbortSignal.any([turnSignal, requestSignal, AbortSignal.timeout(remaining)]);
+    const summary = JSON.stringify(pending.toolCall?.rawInput ?? {}).slice(0, 2000);
+    // `callId` ties the prompt to the native tool row already streamed for this call.
+    const callId = typeof pending.toolCall?.toolCallId === 'string' ? pending.toolCall.toolCallId : undefined;
+    const outcome = await this.dependencies.requestApproval({
+      agent: this,
+      toolName: pending.toolCall?.title ?? '工具操作',
+      ...(callId === undefined ? {} : { callId }),
+      reason: summary,
+      signal,
+    });
+    if (signal.aborted) return;
+    const kind = outcome === 'allowed-once' ? 'allow_once' : 'reject_once';
+    await this.approve(binding, pending, pending.options.find(o => o.kind === kind)?.optionId ?? null);
+  }
+}
+
+/**
+ * Durable flags this driver exposes on its own instance surface. `readonly` is
+ * a keyword, so the merged interface names it with a quoted member.
+ */
+export interface AcpAgentDriver {
+  'readonly': boolean;
+}
+
+/** The `current`/`select` pair the Host reads and calls on this Agent. */
+export interface AcpModel {
+  current(): Readonly<AcpModelSelection> | undefined;
+  select(selection: Readonly<AcpModelSelection>): void;
+}
+
+/** Construct without external I/O. Host injects its exact core instances and process-local event bus. */
+export function createAcpDriverProvider(dependencies: AcpDriverDependencies): AcpDriverProvider {
+  for (const name of ['lookupBinding', 'subscribe'] as const) if (typeof dependencies?.[name] !== 'function') throw new Error(`ACP driver requires ${name}`);
+  for (const name of ['AssistantStreamAccumulator', 'BlockAssembler', 'createAssistantMessage', 'createToolResultMessage', 'appendPluginRecord'] as const) if (typeof dependencies.runtime?.[name] !== 'function') throw new Error(`ACP driver runtime requires ${name}`);
+  if (!dependencies.manager) throw new Error('ACP driver requires manager');
+  return { create: input => new AcpAgentDriver(input, dependencies) };
+}

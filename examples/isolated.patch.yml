@@ -1,0 +1,6 @@
+# 隔离测试用最小配置：路径相对仓库根目录。
+- id: dsh-acp
+  config:
+    executable: copilot
+    workspaceRoot: ./.runtime/copilot-workspaces
+    stateDir: ./.runtime/copilot-state

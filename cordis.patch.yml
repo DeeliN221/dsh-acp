@@ -1,0 +1,17 @@
+# 需要配套的 ACP driver / session-controller 补丁，且必须匹配同一个维护版核心。
+- insert:
+    - id: dsh-acp
+      name: dsh-acp
+      config:
+        workspaceRoot: ./.dsh-acp/workspaces
+        stateDir: ./.dsh-acp/state
+        ownerIdentity:
+          userId: owner
+          device: local
+        engines:
+          agy:
+            executable: agy
+            args: [acp]
+          copilot:
+            executable: copilot
+            args: [--acp, --stdio]

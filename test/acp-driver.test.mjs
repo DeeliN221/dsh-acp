@@ -1,0 +1,656 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { createAcpDriverProvider, isCredentialRenewalFailure, validatePromptContent } from '../src/acp-driver.ts';
+import { registerHooks } from 'node:module';
+import { UnifiedManager } from '../src/unified-manager.ts';
+import { mkdtemp, mkdir, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+const deferred = () => Promise.withResolvers();
+const message = text => ({ id: randomUUID(), role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } });
+
+// Explicit contract/barrier fixture, not a built DSH Session. It enforces event
+// ordering and projection-before-return, so tests cannot hide inbox or turn races.
+function harness({ bound = true, approval = async () => 'allowed-once', runtime: override, hostRuntime: hostOverride, releaseBinding, inputCtx, scopeFactory, requestApproval, readImage, permissionKnobs, initialize } = {}) {
+  const events = [], live = [], frames = [], listeners = new Set(), calls = [], approvals = [];
+  let inbox = { 'next-turn': [], 'next-step': [] }, model = { pending: null, lastUsed: null }, openTurn = null, openStep = null;
+  const binding = { id: 'plugin-session', dshSessionId: 'dsh-session', userId: 'alice', device: 'nas', engine: 'copilot', cwd: '/work', modelId: 'claude-real', displayName: 'Claude Real', state: 'idle', ...(initialize === undefined ? {} : { initialize }) };
+  const session = { append(type, data, opts) {
+    if (type === 'turn/start') { assert.equal(openTurn, null); openTurn = data.turn; }
+    if (type === 'step/start') { assert.equal(openTurn, data.turn); assert.equal(openStep, null); openStep = data.step; }
+    if (type === 'step/end') { assert.equal(openStep, data.step); openStep = null; }
+    if (type === 'turn/end') { assert.equal(openStep, null); assert.equal(openTurn, data.turn); openTurn = null; }
+    if (type === 'user/message') { assert.equal(data.role, 'user'); assert(openTurn !== null); assert.equal(opts.surfaceOp, 'append'); }
+    if (type === 'assistant/message') { assert.equal(data.message.role, 'assistant'); assert(openStep); assert.equal(opts.surfaceOp, 'append'); }
+    if (type === 'agent/inbox/spliced') inbox = { ...inbox, [data.target]: inbox[data.target].toSpliced(data.start, data.removedCount ?? 0, ...structuredClone(data.inserted)) };
+    if (type === 'execution/model-confirmed') model = { pending: null, lastUsed: structuredClone(data) };
+    const e = { type, data: structuredClone(data), seq: events.length, time: Date.now() }; events.push(e); return e;
+  } };
+  class Accumulator { constructor() { this.chunks = []; } push(value) { const copy = structuredClone(value); this.chunks.push({ type: 'chunk', ...copy }); return copy; } snapshot() { return structuredClone(this.chunks); } }
+  class Assembler {
+    constructor() { this.values = new Map(); }
+    push(chunk) {
+      if (chunk.type === 'block-start') this.values.set(chunk.index, { type: chunk.blockType, text: '' });
+      if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') this.values.get(chunk.index).text += chunk.text;
+      if (chunk.type === 'block-end') this.values.set(chunk.index, chunk.block);
+    }
+    blocks() { return [...this.values.values()]; }
+    interruptedBlocks() { return this.blocks(); }
+  }
+  const ctx = inputCtx ?? { approval: { request: async input => { approvals.push(input); return approval(input); } }, agents: { withInitiator: (_agent, fn) => fn() } };
+  const runtime = override ?? { AssistantStreamAccumulator: Accumulator, BlockAssembler: Assembler, createAssistantMessage: ({ content, source }) => ({ id: randomUUID(), role: 'assistant', content, source: { kind: 'model', ...source } }),
+    createToolResultMessage: ({ callId, content, isError }) => ({ id: randomUUID(), role: 'tool', callId, content, isError: Boolean(isError) }),
+    appendPluginRecord(session, type, data) { return session.append(type, data).seq; } };
+  // Host-supplied scope and event capability, as AgentDriverInput.runtime provides it.
+  const hostRuntime = hostOverride ?? { createScope: key => (scopeFactory ?? (inner => ({ ctx: inner })))(ctx, key),
+    agentEvents: agent => ({ emit(name, payload) { live.push({ name, ...payload, agent }); if (name === 'agent/assistant-stream') frames.push(payload.frame); } }) };
+  let active = null, waitForTurnCalls = 0;
+  const manager = {
+    async prompt(request, text, options) { assert.equal(active, null, 'queued prompt raced prior manager finally'); calls.push({ request, text, options }); active = deferred(); return { turnId: 'acp-turn' }; },
+    async waitForTurn() { waitForTurnCalls++; if (active) await active.promise; },
+    async cancel(request) { calls.push({ cancel: request }); terminal({ stopReason: 'cancelled' }); },
+    async snapshot() { return { acpSessionId: 'acp-session' }; },
+    async approve(request) { calls.push({ approve: request }); },
+  };
+  function emit(type, data) {
+    for (const listener of [...listeners]) listener({ id: binding.id, type, data });
+    // A terminal error also settles the manager's pending turn, exactly like the
+    // real manager's work promise (turn_error is emitted from its catch).
+    if (type === 'turn_error' || type === 'disconnected') { const previous = active; active = null; previous?.resolve(); }
+  }
+  function terminal(data = { stopReason: 'end_turn' }) {
+    emit('turn_finished', data); const previous = active; active = null; previous?.resolve();
+  }
+  const provider = createAcpDriverProvider({ manager, releaseBinding, ...(readImage===undefined?{}:{readImage}), ...(permissionKnobs===undefined?{}:{permissionKnobs}), requestApproval: requestApproval ?? (input => ctx.approval.request(input)), lookupBinding: () => bound ? binding : undefined, subscribe: (_binding, listener) => { listeners.add(listener); return () => listeners.delete(listener); }, runtime });
+  const driver = provider.create({ ctx, runtime: hostRuntime, id: 'dsh-session', options: { execution: 'acp', provider: 'acp:copilot', model: 'claude-real' }, session,
+    projections: { inbox: () => inbox, modelSelection: () => model }, lastTurn: 0 });
+  return { driver, hostRuntime, events, live, frames, calls, approvals, binding, emit, terminal, listeners, manager, session, get waitForTurnCalls() { return waitForTurnCalls; } };
+}
+async function checkpoint() { for (let i = 0; i < 12; i++) await Promise.resolve(); }
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+// The Host module imports the maintained DSH core; this suite owns only the
+// subscription driver, so the core shell is the same fixture the Host tests use.
+registerHooks({ resolve(specifier, context, next) {
+  if (['@deepseek-ai/cordis', '@deepseek-ai/dsh-session', '@deepseek-ai/dsh-agent', '@deepseek-ai/dsh-scope', '@deepseek-ai/dsh-llm'].includes(specifier)) {
+    return { url: new URL('./mainchat-core-stub.mjs', import.meta.url).href, shortCircuit: true };
+  }
+  return next(specifier, context);
+} });
+const { AcpModelMetadata } = await import('../src/mainchat-host.ts');
+
+
+test('driver takes scope and events only from the Host input runtime, never from provider dependencies', () => {
+  const foreign = [];
+  const h = harness({ runtime: undefined });
+  const calls = [];
+  const hostRuntime = { createScope: key => { calls.push(['createScope', key]); return { ctx: h.driver.ctx }; }, agentEvents: agent => { calls.push(['agentEvents', agent]); return h.hostRuntime.agentEvents(agent); } };
+  const provider = createAcpDriverProvider({ manager: {}, lookupBinding: () => undefined, subscribe: () => () => {},
+    runtime: { ...h.driver.runtime, createScope: () => { foreign.push('createScope'); throw new Error('foreign'); }, agentEvents: () => { foreign.push('agentEvents'); throw new Error('foreign'); } } });
+  const driver = provider.create({ ctx: h.driver.ctx, runtime: hostRuntime, id: 'dsh-session', session: h.session, options: { execution: 'acp' }, projections: h.driver.projections, lastTurn: 0 });
+  assert.deepEqual(foreign, []);
+  assert.deepEqual(calls.map(([name]) => name), ['createScope', 'agentEvents']);
+  assert.equal(calls[0][1], driver); assert.equal(calls[1][1], driver);
+  assert.equal(driver.ctx, driver.scope.ctx);
+});
+test('an old Host without input.runtime is rejected before any scope or manager work', () => {
+  const h = harness();
+  const hostStubs = touched => ({ createScope: () => { touched.push('hostCreateScope'); return { ctx: {} }; }, agentEvents: () => { touched.push('hostAgentEvents'); return { emit() {} }; } });
+  for (const pick of [[], ['createScope'], ['agentEvents']]) {
+    const touched = [], stubs = hostStubs(touched);
+    const provider = createAcpDriverProvider({ manager: new Proxy({}, { get(_target, name) { touched.push(`manager.${String(name)}`); return () => {}; } }),
+      lookupBinding: () => { touched.push('lookupBinding'); return undefined; }, subscribe: () => { touched.push('subscribe'); return () => {}; },
+      runtime: { ...h.driver.runtime, ...hostStubs(touched) } });
+    const base = { ctx: h.driver.ctx, id: 'dsh-session', session: h.session, options: { execution: 'acp' }, projections: h.driver.projections, lastTurn: 0 };
+    const runtime = Object.fromEntries(pick.map(name => [name, stubs[name]]));
+    assert.throws(() => provider.create({ ...base, runtime }), /input\.runtime\.(createScope|agentEvents)/);
+    assert.deepEqual(touched, []);
+  }
+  const touched = [];
+  const provider = createAcpDriverProvider({ manager: {}, lookupBinding: () => { touched.push('lookupBinding'); }, subscribe: () => () => {}, runtime: h.driver.runtime });
+  assert.throws(() => provider.create({ ctx: h.driver.ctx, id: 'dsh-session', session: h.session, options: { execution: 'acp' }, projections: h.driver.projections, lastTurn: 0 }), /input\.runtime\.createScope/);
+  assert.deepEqual(touched, []);
+});
+test('provider requires only message helpers in its own runtime', () => {
+  const h = harness();
+  const { AssistantStreamAccumulator, BlockAssembler, createAssistantMessage, createToolResultMessage, appendPluginRecord } = h.driver.runtime;
+  assert.doesNotThrow(() => createAcpDriverProvider({ manager: {}, lookupBinding: () => undefined, subscribe: () => () => {}, runtime: { AssistantStreamAccumulator, BlockAssembler, createAssistantMessage, createToolResultMessage, appendPluginRecord } }));
+});
+
+test('construction does no I/O and readonly archive never replays pending input', async () => {
+  const h = harness({ bound: false }); assert.equal(h.driver.status, 'idle'); assert.equal(h.calls.length, 0); assert.equal(h.events.length, 0); assert.equal(h.listeners.size, 0);
+  assert.throws(() => h.driver.followup(message('do not resend')), /仅保留历史记录/);
+  assert.throws(() => h.driver.steer(message('steer')), /仅保留历史记录/); assert.throws(() => h.driver.inject(message('context')), /暂不支持/);
+  await h.driver.whenIdle(); assert.equal(h.calls.length, 0);
+});
+test('one user message calls one ACP prompt and commits native stream and turn boundaries', async () => {
+  const h = harness();
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  const input = message('hello'); h.driver.followup(input); await checkpoint();
+  assert.equal(h.driver.status, 'running'); assert.equal(h.calls.filter(c => c.text).length, 1);
+  h.emit('session_update', { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Think' } });
+  h.emit('session_update', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hello ' } });
+  h.emit('session_update', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'world' } });
+  h.terminal(); await h.driver.whenIdle();
+  assert.equal(h.driver.status, 'idle'); assert.equal(h.calls.filter(c => c.text).length, 1); assert.equal(h.waitForTurnCalls, 1);
+  assert.deepEqual(h.events.filter(e => !e.type.startsWith('agent/inbox') && e.type !== 'execution/model-confirmed').map(e => e.type), ['turn/start', 'user/message', 'step/start', 'assistant/message', 'step/end', 'turn/end']);
+  const reply = h.events.find(e => e.type === 'assistant/message').data;
+  assert.deepEqual(reply.message.content, [{ type: 'reasoning', text: 'Think' }, { type: 'text', text: 'Hello world' }]);
+  assert.equal(reply.message.source.model, 'claude-real'); assert.equal(reply.message.source.provider, 'acp:copilot');
+  assert.equal(h.driver.model.current().execution, 'acp'); assert(reply.stream.length > 0);
+  assert.equal(h.frames[0].type, 'start'); assert.equal(h.frames.at(-1).type, 'end'); assert.equal(h.frames.at(-1).outcome.eventType, 'assistant/message');
+  assert(!h.events.some(e => e.type.startsWith('request/'))); assert.equal(h.listeners.size, 0);
+});
+test('durable queue supports replace/remove and each pending item owns one turn', async () => {
+  const h = harness(), one = message('one'), two = message('two'), three = message('three'), changed = message('changed');
+  h.driver.send(two, 'next-turn', false); h.driver.send(three, 'next-turn', false);
+  assert(h.driver.inbox.replace(two.id, changed)); assert(h.driver.inbox.remove(three.id)); assert(!h.driver.inbox.remove('missing'));
+  assert.throws(() => h.driver.inbox.append('next-turn', changed), /already pending/);
+  h.driver.followup(one); await checkpoint(); assert.equal(h.calls[0].text.map(b=>b.text).join(''), 'changed');
+  h.terminal(); await checkpoint(); assert.equal(h.calls[1].text.map(b=>b.text).join(''), 'one');
+  h.terminal(); await h.driver.whenIdle(); assert.equal(h.events.filter(e => e.type === 'turn/end').length, 2);
+});
+test('maintenance barrier parks queued work until publication and whenIdle follows released work', async () => {
+  const h = harness(), gate = deferred();
+  const maintenance = h.driver.runMaintenance(async () => gate.promise);
+  h.driver.followup(message('parked')); assert.equal(h.calls.length, 0); assert.equal(h.driver.status, 'idle');
+  let idle = false; const observed = h.driver.whenIdle().then(() => { idle = true; });
+  gate.resolve('ready'); assert.equal(await maintenance, 'ready'); await checkpoint(); assert.equal(h.calls[0].text.map(b=>b.text).join(''), 'parked'); assert.equal(idle, false);
+  h.terminal(); await observed; assert.equal(idle, true);
+});
+test('cancel aborts approval, calls manager cancel, waits settlement and preserves visible prefix', async () => {
+  const ask = deferred(); const h = harness({ approval: input => { input.signal.addEventListener('abort', () => ask.resolve('cancelled'), { once: true }); return ask.promise; } });
+  h.driver.followup(message('cancel me')); await checkpoint();
+  h.emit('session_update', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'prefix' } });
+  h.emit('permission_requested', { requestId: 'r', turnId: 't', expiresAt: Date.now() + 5000, toolCall: { title: 'write', rawInput: { path: '/work/a' } }, options: [{ kind: 'allow_once', optionId: 'yes' }] });
+  await checkpoint(); h.driver.cancel({ kind: 'user' }); await h.driver.whenIdle();
+  assert(h.calls.some(c => c.cancel)); assert(h.approvals[0].signal.aborted); assert(!h.calls.some(c => c.approve));
+  const reply = h.events.find(e => e.type === 'assistant/message').data; assert.equal(reply.interrupted, true); assert.equal(reply.message.content[0].text, 'prefix');
+  assert.equal(h.events.at(-1).data.reason.kind, 'aborted'); assert.equal(h.listeners.size, 0);
+});
+test('approval maps only allow_once/reject_once and binds real ACP session request and turn', async () => {
+  const h = harness(); h.driver.followup(message('permission')); await checkpoint();
+  h.emit('permission_requested', { requestId: 'request-real', turnId: 'turn-real', expiresAt: Date.now() + 5000, toolCall: { title: 'Create', rawInput: { x: 1 } }, options: [{ kind: 'allow_once', optionId: 'once' }, { kind: 'allow_always', optionId: 'forever' }] });
+  await checkpoint(); const approved = h.calls.find(c => c.approve).approve;
+  assert.equal(approved.optionId, 'once'); assert.equal(approved.requestId, 'request-real'); assert.equal(approved.turnId, 'turn-real'); assert.equal(approved.acpSessionId, 'acp-session'); assert.equal(approved.userId, 'alice');
+  assert.equal(h.approvals[0].toolName, 'Create'); h.terminal(); await h.driver.whenIdle();
+});
+test('expired resolved permission is never approved later; tool updates are durable opaque records', async () => {
+  const ask = deferred(); const h = harness({ approval: () => ask.promise }); h.driver.followup(message('tool')); await checkpoint();
+  h.emit('session_update', { sessionUpdate: 'tool_call', toolCallId: 'call', title: 'Write', rawInput: { path: '/work/a' } });
+  h.emit('permission_requested', { requestId: 'r', turnId: 't', expiresAt: Date.now() + 5000, toolCall: {}, options: [{ kind: 'allow_once', optionId: 'once' }] });
+  h.emit('permission_resolved', { requestId: 'r' }); ask.resolve('allowed-once'); await checkpoint();
+  assert(!h.calls.some(c => c.approve)); assert.equal(h.events.find(e => e.type === 'tool/call').data.callId, 'call');
+  h.terminal(); await h.driver.whenIdle();
+});
+test('model selection records only a Host-confirmed binding and never calls model RPC', () => {
+  const h = harness(); assert.throws(() => h.driver.model.select({ provider: 'acp:copilot', model: 'fake' }), /模型尚未确认/);
+  assert.throws(() => h.driver.model.select({ provider: 'copilot', model: 'claude-real' }), /模型尚未确认/);
+  h.binding.modelId = 'claude-next'; h.binding.displayName = 'Claude Next';
+  h.driver.model.select({ provider: 'acp:copilot', model: 'claude-next' });
+  assert.equal(h.driver.model.current().model, 'claude-next'); assert.equal(h.events[0].type, 'execution/model-confirmed'); assert.equal(h.calls.length, 0);
+});
+test('real stdio manager drains two queued driver turns without racing manager idle', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'acp-driver-stdio-'));
+  const home = join(root, 'home'), cwd = join(root, 'cwd'); await mkdir(home); await mkdir(cwd);
+  const subscribers = new Set();
+  const manager = new UnifiedManager({ workspaceRoot: join(root, 'work'), stateDir: join(root, 'state'), homeForIdentity: () => home,
+    engines: { copilot: { executable: process.execPath, args: [resolve('test/unified-mock-agent.mjs')] } },
+    onEvent: event => { for (const listener of [...subscribers]) listener(event); } });
+  t.after(() => manager.close());
+  const actual = await manager.create({ userId: 'alice', device: 'nas', dshSessionId: 'dsh-session', engine: 'copilot', cwd });
+  const h = harness();
+  const provider = createAcpDriverProvider({ manager, lookupBinding: () => manager.bindings.get(actual.id), runtime: h.driver.runtime,
+    subscribe: (_binding, listener) => { subscribers.add(listener); return () => subscribers.delete(listener); } });
+  const driver = provider.create({ ctx: h.driver.ctx, runtime: h.hostRuntime, id: 'dsh-session', session: h.session, options: { execution: 'acp' }, projections: h.driver.projections, lastTurn: 0 });
+  driver.followup(message('environment')); driver.followup(message('environment')); await driver.whenIdle();
+  const replies = h.events.filter(e => e.type === 'assistant/message'); assert.equal(replies.length, 2);
+  assert.equal(JSON.parse(replies[0].data.message.content[0].text).home, home);
+  assert.equal(h.events.filter(e => e.type === 'turn/end').length, 2); assert.equal(subscribers.size, 0);
+  assert.equal((await manager.snapshot({ userId: 'alice', device: 'nas', id: actual.id })).state, 'idle');
+});
+
+test('terminal errors commit failed attempt and close step/turn without repeating prompt', async () => {
+  const h = harness(); h.driver.followup(message('fail')); await checkpoint();
+  h.emit('turn_error', { message: 'authentication required' }); h.terminal(); await h.driver.whenIdle();
+  assert.equal(h.calls.filter(c => c.text).length, 1); assert(h.events.some(e => e.type === 'assistant/attempt'));
+  assert.equal(h.events.at(-1).type, 'turn/end'); assert.equal(h.events.at(-1).data.reason.kind, 'error'); assert.equal(h.listeners.size, 0);
+});
+
+test('disposed cleanup is exact, once-only, awaited, and follows active turn settlement', async () => {
+  const released = [], gate = deferred();
+  const h = harness({ releaseBinding: async binding => { released.push(binding); await gate.promise; } });
+  h.driver.followup(message('dispose')); await checkpoint();
+  h.driver.cancel({kind:'user'}); await h.driver.whenIdle(); assert.equal(released.length, 0);
+  h.driver.followup(message('dispose active')); await checkpoint();
+  h.driver.cancel({kind:'disposed'}); h.driver.cancel({kind:'disposed'});
+  let settled = false; const disposal = h.driver.whenIdle().then(()=>{settled=true;}); await checkpoint();
+  assert.deepEqual(released,[h.binding]); assert.equal(settled,false); assert.equal(h.listeners.size,0);
+  gate.resolve(); await disposal; assert.throws(()=>h.driver.followup(message('late')),/已结束/);
+  assert.equal(h.events.at(-1).type,'turn/end');
+});
+test('readonly archive disposal never closes another live binding',async()=>{
+  let closed=false;const h=harness({bound:false,releaseBinding:async()=>{closed=true;}});
+  h.driver.cancel({kind:'disposed'});await h.driver.whenIdle();assert.equal(closed,false);
+});
+
+// Optional real Host dependencies, never copied into the published plugin.
+// DSH_CORE_RUNTIME_ROOT points to an installed maintained DSH runtime root.
+test('real Cordis sibling approval capability reaches the driver without widening its factory scope', {skip:!process.env.DSH_CORE_RUNTIME_ROOT}, async t => {
+  const require = createRequire(join(process.env.DSH_CORE_RUNTIME_ROOT,'package.json'));
+  const {Context} = await import(pathToFileURL(require.resolve('@deepseek-ai/cordis')).href);
+  const {createScope} = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-scope')).href);
+  const root = new Context(); t.after(()=>root.fiber.dispose());
+  root.provide('agents',{withInitiator:(_agent,fn)=>fn()});
+  let asked=0;
+  await root.plugin(function approvalProvider(ctx){ctx.provide('approval',{request:async ({agent})=>{
+    asked++;assert.equal(agent.status,'running');
+    agent.session.append('approval/asked',{id:'real-cordis-ask'});
+    agent.session.append('approval/decided',{id:'real-cordis-ask',outcome:'rejected'});
+    return 'rejected';
+  }});}).await();
+  let requestApproval;
+  await root.plugin({name:'authorized-acp-host',inject:['approval'],apply(ctx){requestApproval=input=>ctx.approval.request(input);}}).await();
+  let h;
+  await root.plugin({name:'agent-factory',inject:['agents'],apply(ctx){h=harness({inputCtx:ctx,scopeFactory:createScope,requestApproval});}}).await();
+  assert.throws(()=>h.driver.ctx.approval,/without inject/);
+  t.after(async()=>{h.driver.cancel({kind:'disposed'});await h.driver.whenIdle();await h.driver.scope.dispose();});
+  h.driver.followup(message('permission'));await checkpoint();
+  h.emit('permission_requested',{requestId:'req',turnId:'acp-turn',expiresAt:Date.now()+10000,toolCall:{title:'Isolated write'},options:[{optionId:'yes',kind:'allow_once'},{optionId:'no',kind:'reject_once'}]});
+  await checkpoint();
+  assert.equal(asked,1,'real sibling approval service must be called, not silently wait until TTL');
+  assert.equal(h.calls.find(c=>c.approve)?.approve.optionId,'no');
+  h.terminal();await h.driver.whenIdle();
+  assert.deepEqual(h.events.filter(e=>e.type.startsWith('approval/')).map(e=>e.type),['approval/asked','approval/decided']);
+});
+
+test('approval bridge failure rejects only that call and the turn keeps running', async () => {
+  const h=harness({requestApproval:async()=>{throw new Error('Approval bridge unavailable');}});
+  h.driver.followup(message('fail approval'));await checkpoint();
+  h.emit('permission_requested',{requestId:'req',turnId:'acp-turn',expiresAt:Date.now()+120000,toolCall:{title:'Write'},options:[{optionId:'yes',kind:'allow_once'},{optionId:'no',kind:'reject_once'}]});
+  await checkpoint();
+  // A broken answerer must never cancel the user's turn: it refuses this one call.
+  assert.equal(h.calls.filter(c=>c.cancel).length,0);
+  const rejected=h.calls.find(c=>c.approve)?.approve;
+  assert.equal(rejected.optionId,'no');
+  assert.equal(rejected.requestId,'req');
+  const diagnostic=h.events.find(e=>e.type==='plugin:acp/diagnostic'&&e.data.kind==='permission-error');
+  assert.match(diagnostic.data.message,/Approval bridge unavailable/);
+  h.terminal();await h.driver.whenIdle();
+  assert.equal(h.events.at(-1).type,'turn/end');
+  assert.equal(h.events.at(-1).data.reason.kind,'completed');
+  assert.equal(h.listeners.size,0);
+  h.driver.cancel({kind:'disposed'});await h.driver.whenIdle();
+  assert.equal(h.calls.filter(c=>c.cancel).length,0);
+});
+test('stop while approval is pending invalidates the signal and never approves a late allow',async()=>{
+  const answer=deferred();let asked;
+  const h=harness({requestApproval:input=>{asked=input;return answer.promise;}});
+  h.driver.followup(message('stop pending approval'));await checkpoint();
+  h.emit('permission_requested',{requestId:'req',turnId:'acp-turn',expiresAt:Date.now()+120000,toolCall:{title:'Write'},options:[{optionId:'yes',kind:'allow_once'},{optionId:'no',kind:'reject_once'}]});
+  await checkpoint();assert(asked);h.driver.cancel({kind:'user'});await h.driver.whenIdle();
+  assert(asked.signal.aborted);answer.resolve('allowed-once');await checkpoint();
+  assert.equal(h.calls.filter(c=>c.approve).length,0);assert.equal(h.calls.filter(c=>c.cancel).length,1);
+  assert.equal(h.events.filter(e=>e.type==='turn/end').length,1);assert.equal(h.listeners.size,0);
+});
+
+for(const scenario of ['allow','reject','stop','error'])test('real stdio approval '+scenario+' settles once without pending requests or CLI leaks',{timeout:10000},async t=>{
+ const root=await mkdtemp(join(tmpdir(),'acp-approval-')),home=join(root,'home'),cwd=join(root,'cwd');await mkdir(home);await mkdir(cwd);
+ const events=[],subscribers=new Set(),who={userId:'alice',device:'nas'};
+ const manager=new UnifiedManager({workspaceRoot:join(root,'work'),stateDir:join(root,'state'),homeForIdentity:()=>home,
+  engines:{copilot:{executable:process.execPath,args:[resolve('test/mainchat-mock-agent.mjs')]}},
+  onEvent:event=>{events.push(event);for(const listener of [...subscribers])listener(event);}});
+ t.after(()=>manager.close());
+ const binding=await manager.create({...who,dshSessionId:'dsh-session',engine:'copilot',cwd});
+ const h=harness(),asked=deferred(),answer=deferred();let request;
+ const provider=createAcpDriverProvider({manager,lookupBinding:()=>binding,runtime:h.driver.runtime,
+  releaseBinding:b=>manager.closeSession({...who,id:b.id}),
+  requestApproval:input=>{request=input;asked.resolve();if(scenario==='error')throw Error('Approval bridge failed');return scenario==='stop'?answer.promise:Promise.resolve(scenario==='allow'?'allowed-once':'rejected');},
+  subscribe:(_binding,listener)=>{subscribers.add(listener);return()=>subscribers.delete(listener);}});
+ const driver=provider.create({ctx:h.driver.ctx,runtime:h.hostRuntime,id:'dsh-session',session:h.session,options:{execution:'acp'},projections:h.driver.projections,lastTurn:0});
+ driver.followup(message('permission'));await asked.promise;
+ if(scenario==='stop')driver.cancel({kind:'user'});
+ await driver.whenIdle();
+ if(scenario==='stop'){assert(request.signal.aborted);answer.resolve('allowed-once');await checkpoint();}
+ const requested=events.filter(e=>e.type==='permission_requested');const resolved=events.filter(e=>e.type==='permission_resolved');
+ assert.equal(requested.length,1);assert.equal(resolved.length,1);assert.notEqual(resolved[0].data.reason,'expired');
+ assert.equal((await manager.snapshot({...who,id:binding.id})).pending.length,0);assert.equal(subscribers.size,0);
+ assert.equal(h.events.filter(e=>e.type==='turn/end').length,1);
+ assert.equal(h.events.at(-1).data.reason.kind,scenario==='stop'?'aborted':'completed');
+ if(scenario==='allow')assert.equal(await readFile(join(cwd,'allowed.txt'),'utf8'),'ACP_APPROVED');else await assert.rejects(readFile(join(cwd,'allowed.txt')),{code:'ENOENT'});
+ if(scenario==='error')assert(h.events.some(e=>e.type==='plugin:acp/diagnostic'&&e.data.kind==='permission-error'));
+ driver.cancel({kind:'disposed'});await driver.whenIdle();
+ const engine=await manager.managerFor(who,'copilot');assert.equal(engine.pending.size,0);assert.equal(engine.get(binding.id).dead,true);
+ assert.equal(events.filter(e=>e.type==='permission_resolved').length,1);
+});
+
+// Regression source: Copilot's 2026-11-25 ping stream. A no-ID notice was
+// followed by usage metadata and an identified reply, then end_turn.
+const retryNotice = 'Info: Response was interrupted due to a server error. Retrying...';
+const chunk = (text, extra = {}) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text }, ...extra });
+const answerText = h => h.events.filter(e => e.type === 'assistant/message').flatMap(e => e.data.message.content).filter(b => b.type === 'text').map(b => b.text).join('');
+test('Copilot retry notice stays out of live/persisted answer and remains diagnostic evidence', async () => {
+  const h = harness(); h.driver.followup(message('ping')); await checkpoint();
+  h.emit('session_update', chunk(retryNotice));
+  h.emit('session_update', { sessionUpdate: 'usage_update', used: 24797, size: 200000 });
+  assert(!h.frames.some(f => f.chunk?.type === 'text-delta'));
+  h.emit('session_update', chunk('pong ', { messageId: 'reply-real' }));
+  h.emit('session_update', chunk('在线', { messageId: 'reply-real' }));
+  h.terminal(); await h.driver.whenIdle();
+  assert.equal(answerText(h), 'pong 在线');
+  assert(!h.frames.some(f => f.chunk?.text?.includes(retryNotice)));
+  const records = h.events.filter(e => e.type === 'plugin:acp/diagnostic');
+  assert.equal(records.length, 1); assert.equal(records[0].data.kind, 'upstream-retry');
+  assert.equal(records[0].data.update.content.text, retryNotice); assert.equal(records[0].data.nextMessageId, 'reply-real');
+  assert.equal(h.calls.filter(c => c.text).length, 1, 'retry is owned by the subscription, never replayed by DSH');
+  assert.equal(h.events.at(-1).data.reason.kind, 'completed');
+});
+for (const [label, engine, prompt, updates, expected] of [
+  ['legal no-ID text', 'copilot', 'hello', [chunk('Info: useful information'), chunk(' next')], 'Info: useful information next'],
+  ['identified literal notice', 'copilot', 'quote', [chunk(retryNotice, { messageId: 'literal' })], retryNotice],
+  ['quoted user request', 'copilot', 'Repeat this exactly: '+retryNotice, [chunk(retryNotice), chunk(' quoted', { messageId: 'literal' })], retryNotice+' quoted'],
+  ['no identified successor', 'copilot', 'hello', [chunk(retryNotice), chunk(' legitimate no-ID reply')], retryNotice+' legitimate no-ID reply'],
+  ['only candidate then finish', 'copilot', 'hello', [chunk(retryNotice)], retryNotice],
+  ['other engine', 'agy', 'hello', [chunk(retryNotice), chunk(' text', { messageId: 'reply' })], retryNotice+' text'],
+  ['mid-answer literal', 'copilot', 'hello', [chunk('quoted: ', { messageId: 'reply' }), chunk(retryNotice)], 'quoted: '+retryNotice],
+]) test('notice filter preserves '+label, async () => {
+  const h = harness(); h.binding.engine = engine;
+  h.driver.followup(message(prompt)); await checkpoint();
+  for (const update of updates) h.emit('session_update', update);
+  h.terminal(); await h.driver.whenIdle();
+  assert.equal(answerText(h), expected);
+  assert(!h.events.some(e => e.type === 'plugin:acp/diagnostic' && e.data.kind === 'upstream-retry'));
+});
+test('unconfirmed notice is flushed before a tool record without changing permission policy', async () => {
+  const h = harness(); h.driver.followup(message('tool')); await checkpoint();
+  h.emit('session_update', chunk(retryNotice));
+  h.emit('session_update', { sessionUpdate: 'tool_call', toolCallId: 'tool', title: 'Write', status: 'pending' });
+  h.emit('permission_requested', { requestId: 'r', turnId: 't', expiresAt: Date.now()+5000, toolCall: { title: 'Write' }, options: [{ kind: 'allow_once', optionId: 'once' }, { kind: 'allow_always', optionId: 'always' }] });
+  await checkpoint(); assert.equal(h.calls.find(c => c.approve).approve.optionId, 'once');
+  assert.equal(h.approvals[0].toolName, 'Write');
+  h.terminal(); await h.driver.whenIdle(); assert.equal(answerText(h), retryNotice);
+});
+test('real stdio retry stream keeps diagnostic and answer separate end to end', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'acp-retry-')), home = join(root, 'home'), cwd = join(root, 'cwd'); await mkdir(home); await mkdir(cwd);
+  const subscribers = new Set(), records = [];
+  const manager = new UnifiedManager({ workspaceRoot: join(root,'work'), stateDir: join(root,'state'), homeForIdentity: () => home,
+    engines: { copilot: { executable: process.execPath, args: [resolve('test/mainchat-mock-agent.mjs')] } },
+    onEvent: event => { records.push(event); for (const listener of [...subscribers]) listener(event); } });
+  t.after(() => manager.close());
+  const binding = await manager.create({ userId:'alice', device:'nas', dshSessionId:'dsh-session', engine:'copilot', cwd });
+  const h = harness();
+  const provider = createAcpDriverProvider({ manager, lookupBinding:()=>binding, runtime:h.driver.runtime,
+    subscribe:(_binding, listener)=>{subscribers.add(listener);return()=>subscribers.delete(listener);} });
+  const driver = provider.create({ctx:h.driver.ctx,runtime:h.hostRuntime,id:'dsh-session',session:h.session,options:{execution:'acp'},projections:h.driver.projections,lastTurn:0});
+  driver.followup(message('retry')); await driver.whenIdle();
+  assert.equal(answerText(h),'SYNTHETIC recovered');
+  assert.equal(records.filter(e=>e.type==='session_update'&&e.data.content?.text===retryNotice).length,1);
+  assert.equal(h.events.filter(e=>e.type==='plugin:acp/diagnostic'&&e.data.kind==='upstream-retry').length,1);
+  assert.equal(records.filter(e=>e.type==='user_message').length,1); assert.equal(subscribers.size,0);
+});
+
+test('actionable model mismatch survives durable turn failure and live error publication', async () => {
+  const h=harness();h.driver.model.select({execution:'acp',provider:'acp:copilot',model:'claude-real'});
+  h.binding.modelId='claude-changed';h.driver.followup(message('keep actionable hint'));await h.driver.whenIdle();
+  const expected='模型选择尚未同步，请重新选择后再发送。';
+  assert.equal(h.events.at(-1).data.reason.error.message,expected);
+  assert.equal(h.live.find(e=>e.name==='agent/error').error.message,expected);
+  assert.equal(h.events.find(e=>e.type==='plugin:acp/diagnostic').data.message,expected);
+  assert.equal(h.calls.filter(c=>c.text).length,0,'a rejected model binding must never send a request');
+});
+
+// --- Native parity: image prompts, steering, usage/context, permissions, retry, metadata ---
+
+const attachment = { attachmentId: `sha256:${'a'.repeat(64)}`, mediaType: 'image/png', bytes: 3, width: 1, height: 1 };
+const imageBlock = { type: 'image', attachment };
+
+test('image prompt content is validated, read through the Host attachment reader, and refused without engine capability', async () => {
+  const h = harness({
+    initialize: { agentCapabilities: { promptCapabilities: { image: true } } },
+    readImage: async () => ({ data: 'QUJD', mimeType: 'image/png' }),
+  });
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup({ id: 'img-1', role: 'user', content: [{ type: 'text', text: '看图' }, imageBlock], source: { kind: 'user' } });
+  await checkpoint();
+  assert.deepEqual(h.calls[0].text, [{ type: 'text', text: '看图' }, { type: 'image', data: 'QUJD', mimeType: 'image/png' }]);
+  assert.deepEqual(h.events.find(e => e.type === 'user/message').data.content, [{ type: 'text', text: '看图' }, imageBlock]);
+  h.terminal(); await h.driver.whenIdle();
+
+  const blind = harness({ readImage: async () => ({ data: 'QUJD', mimeType: 'image/png' }) });
+  blind.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  blind.driver.followup({ id: 'img-2', role: 'user', content: [imageBlock], source: { kind: 'user' } });
+  await blind.driver.whenIdle().catch(() => {});
+  assert.equal(blind.calls.length, 0, 'no prompt is sent without a declared image capability');
+  assert.equal(blind.events.at(-1).data.reason.kind, 'error');
+
+  validatePromptContent([{ type: 'text', text: '看图' }, { type: 'image', mediaType: 'image/png', data: 'QUJD' }], { images: true });
+  assert.throws(() => validatePromptContent([{ type: 'image', mediaType: 'image/tiff', data: 'QUJD' }], { images: true }), /图片格式不受支持/);
+  assert.throws(() => validatePromptContent([{ type: 'image', mediaType: 'image/png', data: 'QUJD' }], { images: false }), /未声明图片输入能力/);
+  assert.throws(() => validatePromptContent([{ type: 'file', attachment: {} }], { images: true }), /仅支持文字与图片/);
+});
+
+test('steer cancels the active turn and resends one merged instruction', async () => {
+  const h = harness();
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('original'));
+  await checkpoint();
+  assert.equal(h.calls.length, 1, 'first prompt issued');
+  h.driver.steer(message('interrupt'));
+  await settle();
+  assert.equal(h.calls.filter(c => c.cancel).length, 1, 'the active turn is cancelled');
+  assert.equal(h.calls.filter(c => c.text).length, 2, 'exactly one merged resend follows');
+  const merged = h.calls.filter(c => c.text)[1].text.map(block => block.text ?? '').join('\n');
+  assert.match(merged, /interrupt/);
+  assert.match(merged, /【被打断的原始指令】/);
+  assert.match(merged, /original/);
+  assert.equal(h.driver.status, 'running');
+  h.terminal();
+  await h.driver.whenIdle();
+  const ends = h.events.filter(e => e.type === 'turn/end');
+  assert.equal(ends.length, 2);
+  assert.deepEqual(ends[0].data.reason, { kind: 'aborted', reason: { kind: 'user' } });
+  assert.deepEqual(ends[1].data.reason, { kind: 'completed' });
+  assert.equal(h.events.filter(e => e.type === 'user/message').length, 2);
+});
+
+test('usage samples keep the turn total exact and publish the live context window', async () => {
+  const h = harness();
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('统计'));
+  await checkpoint();
+  h.emit('session_update', { sessionUpdate: 'usage_update', used: 500, size: 2000 });
+  h.emit('session_update', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '第一段。' } });
+  h.emit('session_update', { sessionUpdate: 'tool_call', toolCallId: 'c9', title: 'ls', kind: 'execute', status: 'pending', rawInput: { command: 'ls', description: 'list' } });
+  h.emit('session_update', { sessionUpdate: 'tool_call_update', toolCallId: 'c9', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'a.txt' } }] });
+  h.emit('session_update', { sessionUpdate: 'usage_update', used: 640, size: 2000 });
+  h.emit('session_update', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '第二段。' } });
+  h.terminal({ stopReason: 'end_turn', usage: { inputTokens: 900, outputTokens: 40, totalTokens: 940, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0 } });
+  await h.driver.whenIdle();
+  const windows = h.events.filter(e => e.type === 'request/context');
+  assert.equal(windows.length, 1);
+  assert.equal(windows[0].data.contextWindow, 2000);
+  const usages = h.events.filter(e => e.type === 'assistant/message' && e.data.usage).map(e => e.data.usage);
+  const sum = usages.reduce((total, usage) => ({ input: total.input + usage.inputTokens, output: total.output + usage.outputTokens }), { input: 0, output: 0 });
+  assert.equal(sum.input, 640, 'prompt side is the live context share');
+  assert.equal(sum.output, 40, 'output total stays exact');
+  const call = h.events.find(e => e.type === 'tool/call');
+  assert.equal(call.data.name, 'bash');
+  assert.deepEqual(JSON.parse(call.data.arguments), { command: 'ls', description: 'list' });
+  const result = h.events.find(e => e.type === 'tool/result');
+  assert.equal(result.data.message.callId, 'c9');
+  assert.equal(result.data.message.content[0].text, 'a.txt');
+  const audit = h.events.find(e => e.type === 'plugin:acp/diagnostic' && e.data.kind === 'usage');
+  assert.equal(audit.data.usage.inputTokens, 900);
+  assert.equal(audit.data.context.used, 640);
+});
+
+test('a silent permission preset grants the CLI call without asking the Host approval service', async () => {
+  const h = harness({ permissionKnobs: () => ({ approval: 'never', sandbox: null }), approval: async () => { throw new Error('must not ask'); } });
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('silent'));
+  await checkpoint();
+  h.emit('permission_requested', { requestId: 'p1', turnId: 't1', expiresAt: Date.now() + 5000, toolCall: { title: 'fetch' }, options: [{ optionId: 'a', kind: 'allow_once' }, { optionId: 'r', kind: 'reject_once' }] });
+  await checkpoint();
+  assert.equal(h.approvals.length, 0, 'the Host approval service is never asked');
+  assert.equal(h.calls.find(c => c.approve)?.approve.optionId, 'a');
+  h.terminal();
+  await h.driver.whenIdle();
+  assert.deepEqual(h.events.at(-1).data.reason, { kind: 'completed' });
+});
+
+test('a danger-full-access sandbox with the ask policy still asks the Host approval service', async () => {
+  const asked = [];
+  const h = harness({ permissionKnobs: () => ({ approval: 'ask', sandbox: 'danger-full-access' }), approval: async input => { asked.push(input); return 'allowed-once'; } });
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('reviewed'));
+  await checkpoint();
+  h.emit('permission_requested', { requestId: 'p2', turnId: 't2', expiresAt: Date.now() + 5000, toolCall: { title: 'write' }, options: [{ optionId: 'a', kind: 'allow_once' }, { optionId: 'r', kind: 'reject_once' }] });
+  await checkpoint();
+  assert.equal(asked.length, 1, 'the ask policy is re-checked instead of silently granted');
+  assert.equal(h.calls.find(c => c.approve)?.approve.optionId, 'a');
+  h.terminal();
+  await h.driver.whenIdle();
+});
+
+test('a credential renewal failure retries exactly once, while a repeated failure surfaces', async () => {
+  const h = harness();
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('hello'));
+  await checkpoint();
+  h.emit('turn_error', { message: '401 UNAUTHENTICATED: access token expired' });
+  await settle();
+  assert.equal(h.calls.length, 2, 'one retry is issued');
+  assert.equal(h.calls[1].options.retry, true);
+  assert.ok(h.events.some(e => e.type === 'plugin:acp/diagnostic' && e.data.kind === 'credential-retry'));
+  h.terminal();
+  await h.driver.whenIdle();
+  assert.equal(h.events.filter(e => e.type === 'turn/end').length, 1);
+  assert.deepEqual(h.events.at(-1).data.reason, { kind: 'completed' });
+
+  const two = harness();
+  two.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  two.driver.followup(message('hello'));
+  await checkpoint();
+  two.emit('turn_error', { message: '401 UNAUTHENTICATED' });
+  await settle();
+  two.emit('turn_error', { message: '401 UNAUTHENTICATED' });
+  await two.driver.whenIdle();
+  assert.equal(two.calls.length, 2, 'never more than one retry');
+  assert.equal(two.events.at(-1).data.reason.kind, 'error');
+});
+
+test('subscription exact-model metadata advertises no catalog membership but declares image input', async () => {
+  const windows = new Map();
+  const metadata = new AcpModelMetadata(windows);
+  assert.deepEqual(metadata.providerInfo('acp:agy'), { id: 'acp:agy', name: 'Google Antigravity' });
+  assert.deepEqual(await metadata.listModels('acp:copilot'), []);
+  const bare = await metadata.resolveModel('acp:copilot', 'claude-sonnet-5.5');
+  assert.deepEqual(bare.inputModalities, ['text', 'image']);
+  assert.equal(bare.context, undefined, 'window is absent until the engine advertises it');
+  windows.set('copilot', 200000);
+  assert.equal((await metadata.resolveModel('acp:copilot', 'claude-sonnet-5.5')).context.contextWindow, 200000);
+  // 引擎公布过思考档位后，元数据要把它报给 Host，选择器才会显示档位切换。
+  assert.equal(bare.reasoning, undefined, 'engine has not advertised tiers yet');
+  const efforts = new Map([['copilot', ['low', 'medium', 'high', 'xhigh']]]);
+  const withTiers = new AcpModelMetadata(windows, efforts);
+  const advertised = await withTiers.resolveModel('acp:copilot', 'claude-sonnet-5.5');
+  assert.deepEqual(advertised.reasoning.efforts.map(e => e.id), ['low', 'medium', 'high', 'xhigh']);
+  await assert.rejects(async () => { for await (const _chunk of metadata.stream({})) { /* unused */ } }, /外部 CLI/);
+});
+
+test('credential retry matching excludes login-required and bare 401 text', () => {
+  for (const [message, expected] of [
+    ['401 UNAUTHORIZED: access token expired', true],
+    ['HTTP 401: bearer token invalid', true],
+    ['access token expired', false],
+    ['authentication required', false],
+    ['401 authentication required', false],
+    ['需要登录', false],
+    ['待登录', false],
+    ['tool exited with code 401', false],
+    ['file /tmp/401.png is missing', false],
+    ['unauthorized', false],
+  ]) assert.equal(isCredentialRenewalFailure(message), expected, message);
+});
+
+test('a 401 after a tool call is not retried because replay would duplicate its effect', async () => {
+  const h = harness();
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('write once'));
+  await checkpoint();
+  h.emit('session_update', { sessionUpdate: 'tool_call', toolCallId: 'c1', title: 'Write', kind: 'write', status: 'pending', rawInput: { path: '/work/a', content: 'x' } });
+  await checkpoint();
+  h.emit('turn_error', { message: '401 UNAUTHORIZED: access token expired' });
+  await h.driver.whenIdle();
+  assert.equal(h.calls.filter(c => c.text).length, 1, 'the prompt is never replayed after a tool call');
+  assert.equal(h.events.at(-1).data.reason.kind, 'error');
+  const skip = h.events.find(e => e.type === 'plugin:acp/diagnostic' && e.data.kind === 'credential-retry-skipped');
+  assert.equal(skip.data.reason, 'tool-effect');
+});
+
+test('a 401 after visible output is not retried', async () => {
+  const h = harness();
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('partial answer'));
+  await checkpoint();
+  h.emit('session_update', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial' } });
+  h.emit('turn_error', { message: '401 UNAUTHORIZED: access token expired' });
+  await h.driver.whenIdle();
+  assert.equal(h.calls.filter(c => c.text).length, 1);
+  const skip = h.events.find(e => e.type === 'plugin:acp/diagnostic' && e.data.kind === 'credential-retry-skipped');
+  assert.equal(skip.data.reason, 'visible-output');
+  assert.equal(h.events.at(-1).data.reason.kind, 'error');
+});
+
+test('a user stop after steering clears the pending merged resend', async () => {
+  const h = harness();
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('original'));
+  await checkpoint();
+  h.driver.steer(message('interrupt'));
+  h.driver.cancel({ kind: 'user' });
+  await settle();
+  await h.driver.whenIdle();
+  assert.equal(h.calls.filter(c => c.text).length, 1, 'no merged prompt is issued after the user stopped');
+  assert.equal(h.events.filter(e => e.type === 'turn/end').length, 1);
+  assert.equal(h.events.at(-1).data.reason.kind, 'aborted');
+});
+
+test('a 401 after a permission request is not retried because approval can precede a side effect', async () => {
+  const h = harness();
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('approve once'));
+  await checkpoint();
+  h.emit('permission_requested', { requestId: 'p1', turnId: 't1', expiresAt: Date.now() + 5000, toolCall: { title: 'Write' }, options: [{ optionId: 'a', kind: 'allow_once' }, { optionId: 'r', kind: 'reject_once' }] });
+  await checkpoint();
+  h.emit('turn_error', { message: '401 UNAUTHORIZED: access token expired' });
+  await h.driver.whenIdle();
+  assert.equal(h.calls.filter(c => c.text).length, 1, 'the prompt is never replayed after a permission request');
+  const skip = h.events.find(e => e.type === 'plugin:acp/diagnostic' && e.data.kind === 'credential-retry-skipped');
+  assert.equal(skip.data.reason, 'permission-effect');
+});
+
+test('steer after a tool call resends only the interruption, never the original instruction', async () => {
+  const h = harness();
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('original instruction'));
+  await checkpoint();
+  h.emit('session_update', { sessionUpdate: 'tool_call', toolCallId: 'c1', title: 'Write', kind: 'write', status: 'pending', rawInput: { path: '/work/a', content: 'x' } });
+  await checkpoint();
+  h.driver.steer(message('only this interruption'));
+  await settle();
+  await settle();
+  const prompts = h.calls.filter(c => c.text);
+  assert.equal(prompts.length, 2, 'cancel plus one resend '+JSON.stringify({events:h.events.map(e=>e.type), calls:h.calls, status:h.driver.status, live:h.live.map(e=>({name:e.name,message:e.error?.message}))}));
+  const resent = prompts[1].text.map(block => block.text ?? '').join('\n');
+  assert.match(resent, /only this interruption/);
+  assert.doesNotMatch(resent, /original instruction/);
+  assert.doesNotMatch(resent, /被打断的原始指令/);
+  assert.ok(h.events.some(e => e.type === 'plugin:acp/diagnostic' && e.data.kind === 'steer-replay-skipped'));
+  h.terminal();
+  await h.driver.whenIdle();
+});
