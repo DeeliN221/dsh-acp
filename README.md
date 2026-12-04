@@ -76,7 +76,7 @@ peer 范围是 `>=0.2.3 <0.3.0`。若部署核心是预发布版（例如 `0.2.3
 ## 验证
 
 - `npm test`：协议与策略单测（120 例）；stdio fixture 是合成协议回归，不代表官方模型生成。
-- `npm run test:integration`：原生驱动、事件与历史一致性检查；脚本直接 import 核心 peer（`@deepseek-ai/dsh-*`），只能在提供这些 peer 的核心环境里运行，单独 clone 本仓库时只有 `npm test` 可独立执行。
+- `npm run test:integration`：原生驱动、事件与历史一致性检查；所需核心 peer（`@deepseek-ai/dsh-*`）已列入 devDependencies，clone 后 `npm install` 即可运行。
 - 真实验收（官方 CLI 生成、截图、逐设备报告）不在仓库内，由部署方执行。
 
 ## 发布打包

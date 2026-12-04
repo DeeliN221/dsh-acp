@@ -32,5 +32,5 @@
 ## 验证
 
 - `npm test` 覆盖协议、模型策略、失败归因、审批绑定与浏览器入口，是唯一可在干净 clone 中独立运行的回归（测试源码同样为 TypeScript，`tsconfig.test.json` 宽松档逐步收紧）。
-- `npm run test:integration` 校验原生驱动、事件与历史一致性；三个脚本从包名 import 核心 peer（`@deepseek-ai/dsh-llm`、`@deepseek-ai/dsh-session`），必须在该核心的依赖环境下运行，裸 clone 会 `ERR_MODULE_NOT_FOUND`。
+- `npm run test:integration` 校验原生驱动、事件与历史一致性；三个脚本从包名 import 核心 peer（`@deepseek-ai/dsh-llm`、`@deepseek-ai/dsh-session`），由 devDependencies 提供，`npm install` 后即可运行。
 - 合成 stdio fixture 只用于协议回归，不能算官方模型验证；真实官方生成与逐设备验收由部署方执行。
