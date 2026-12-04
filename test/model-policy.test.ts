@@ -5,13 +5,18 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { allowedModel, setModelPolicy, normalizeModelPolicy, parseModelPolicyFile, activeModelPolicy } from '../src/engines.ts';
+import type { AcpConfig } from '../src/mainchat-host.ts';
 // mainchat-host imports the Cordis/core shell; the same fixture the other host
 // tests use keeps this case focused on policy resolution.
 registerHooks({ resolve(specifier, context, next) {
-  if (['@deepseek-ai/cordis','@deepseek-ai/dsh-session','@deepseek-ai/dsh-agent','@deepseek-ai/dsh-scope','@deepseek-ai/dsh-llm'].includes(specifier)) return { url: new URL('./mainchat-core-stub.mjs', import.meta.url).href, shortCircuit: true };
+  if (['@deepseek-ai/cordis','@deepseek-ai/dsh-session','@deepseek-ai/dsh-agent','@deepseek-ai/dsh-scope','@deepseek-ai/dsh-llm'].includes(specifier)) return { url: new URL('./mainchat-core-stub.ts', import.meta.url).href, shortCircuit: true };
   return next(specifier, context);
 } });
 const { resolveModelPolicy } = await import('../src/mainchat-host.ts');
+
+// Policy resolution reads only the policy file and the inline engine lists; a real
+// AcpConfig also carries the live workspace, which these cases never build.
+const policyConfig = (config: Pick<AcpConfig, 'policyFile' | 'engines'>): AcpConfig => config as AcpConfig;
 
 // Every case installs a policy into module state, so each one resets it.
 const reset = t => t.after(() => setModelPolicy({}));
@@ -74,7 +79,7 @@ test('policyFile wins over inline lists', async t => {
   const file = join(dir, 'policy.json');
   await writeFile(file, JSON.stringify({ engines: { copilot: { models: { deny: ['haiku'] } } } }));
   const result = resolveModelPolicy(
-    { policyFile: file, engines: { copilot: { executable: 'copilot', models: { deny: ['opus'] } } } },
+    policyConfig({ policyFile: file, engines: { copilot: { executable: 'copilot', models: { deny: ['opus'] } } } }),
   );
   assert.equal(result.source, `file:${file}`);
   assert.equal(allowedModel('copilot', 'claude-haiku-4.5', 'Claude Haiku 4.5'), false);
@@ -89,14 +94,14 @@ test('a broken file keeps the last good policy and falls back to inline only whe
   await writeFile(file, '{ broken');
   const logs = [];
   // Nothing active yet: inline lists are the fallback.
-  const first = resolveModelPolicy({ policyFile: file, engines: { copilot: { models: { deny: ['haiku'] } } } }, { log: m => logs.push(m) });
+  const first = resolveModelPolicy(policyConfig({ policyFile: file, engines: { copilot: { models: { deny: ['haiku'] } } } }), { log: m => logs.push(m) });
   assert.equal(first.source, 'inline-after-file-error');
   assert.equal(allowedModel('copilot', 'claude-haiku-4.5', 'Claude Haiku 4.5'), false);
   // A good policy already active: a later broken read must not widen visibility.
   await writeFile(file, JSON.stringify({ engines: { copilot: { models: { deny: ['opus'] } } } }));
-  assert.equal(resolveModelPolicy({ policyFile: file }).source, `file:${file}`);
+  assert.equal(resolveModelPolicy(policyConfig({ policyFile: file })).source, `file:${file}`);
   await writeFile(file, '{ broken again');
-  const third = resolveModelPolicy({ policyFile: file }, { log: m => logs.push(m) });
+  const third = resolveModelPolicy(policyConfig({ policyFile: file }), { log: m => logs.push(m) });
   assert.equal(third.source, `keep:${file}`);
   assert.equal(allowedModel('copilot', 'claude-opus-5.5', 'Claude Opus 5.5'), false, 'previous deny still applies');
   assert.equal(logs.filter(m => m.includes('model policy file unusable')).length, 2);
@@ -106,14 +111,14 @@ test('a rejected policy keeps the previous one instead of widening', async t => 
   reset(t);
   setModelPolicy({ copilot: { models: { deny: ['haiku'] } } });
   const logs = [];
-  const result = resolveModelPolicy({ engines: { copilot: { models: { deny: ['   '] } } } }, { log: m => logs.push(m) });
+  const result = resolveModelPolicy(policyConfig({ engines: { copilot: { models: { deny: ['   '] } } } }), { log: m => logs.push(m) });
   assert.equal(result.source, 'invalid');
   assert.equal(allowedModel('copilot', 'claude-haiku-4.5', 'Claude Haiku 4.5'), false);
   assert.equal(logs.length, 1);
 });
 
 test('executable-only engine config is not mistaken for a policy', () => {
-  const result = resolveModelPolicy({ engines: { copilot: { executable: 'copilot', args: ['--acp'] } } });
+  const result = resolveModelPolicy(policyConfig({ engines: { copilot: { executable: 'copilot', args: ['--acp'] } } }));
   assert.equal(result.source, 'baseline');
   assert.deepEqual(result.engines, []);
 });

@@ -458,9 +458,9 @@ export class UnifiedManager {
     await this.ready;
     if (!input.id) {
       const who = identity(input);
-      return Promise.all([...this.bindings.values()].filter(b => identityKey(b) === identityKey(who)).map(b => this.snapshot({ ...who, id: b.id })));
+      return Promise.all([...this.bindings.values()].filter(b => identityKey(b) === identityKey(who)).map(b => this.snapshot({ ...who, id: b.id } as SessionRef)));
     }
-    const { b, manager } = await this.bound(input);
+    const { b, manager } = await this.bound(input as SessionRef);
     const value = manager.snapshot(b.id) as EngineSnapshot;
     return { ...value, ...b, pending: value.pending.map(p => ({ ...p, userId: b.userId, device: b.device, dshSessionId: b.dshSessionId })) };
   }

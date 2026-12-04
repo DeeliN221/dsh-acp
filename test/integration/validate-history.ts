@@ -1,12 +1,23 @@
 import assert from 'node:assert/strict';
 import { Session } from '@deepseek-ai/dsh-session';
+import type {
+  SessionEvent, SessionEventMap, SessionEventType, SessionId, SessionLogOffset, SessionSeq, SurfaceIntent,
+} from '@deepseek-ai/dsh-session';
 import { buildForkSeed } from '@deepseek-ai/dsh-session';
 import { createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm';
+import type { ToolCallId } from '@deepseek-ai/dsh-llm';
 import { transplantEvents } from '../../src/history.ts';
 
-const base = [];
-const src = Session.create('session-src');
-const push = (type, data, opts) => { const e = src.append(type, data, opts); base.push(e); };
+const base: SessionEvent[] = [];
+const src = Session.create('session-src' as SessionId);
+/**
+ * Append one raw log record. The fixture writes external-engine bookkeeping
+ * (`execution/bound`, `plugin:acp/*`) that the core event map does not model,
+ * so the type and payload are asserted once at this boundary.
+ */
+const push = (type: string, data: unknown, opts?: SurfaceIntent) => {
+  base.push(src.append(type as SessionEventType, data as SessionEventMap[SessionEventType], opts));
+};
 push('execution/bound', { execution: 'acp' });
 push('model/selection', { provider: 'acp:agy', model: 'gemini-4-hydrogen' });
 push('plugin:acp/session-bound', { engine: 'agy', externalSessionId: 'x' });
@@ -22,7 +33,7 @@ push('assistant/message', {
 push('step/end', { turn: 1, step: 1 });
 push('step/start', { turn: 1, step: 2 });
 push('tool/call', { turn: 1, step: 2, callId: 'c1', name: 'bash', arguments: '{"command":"ls","description":"list"}' });
-push('tool/result', { turn: 1, step: 2, message: createToolResultMessage({ callId: 'c1', content: [{ type: 'text', text: 'a' }], isError: false }) }, { surfaceOp: 'append' });
+push('tool/result', { turn: 1, step: 2, message: createToolResultMessage({ callId: 'c1' as ToolCallId, content: [{ type: 'text', text: 'a' }], isError: false }) }, { surfaceOp: 'append' });
 push('step/end', { turn: 1, step: 2 });
 push('turn/end', { turn: 1, reason: { kind: 'completed' } });
 // leave a second turn open on purpose
@@ -30,16 +41,18 @@ push('turn/start', { turn: 2 });
 push('user/message', { id: 'u2', role: 'user', content: [{ type: 'text', text: '继续' }], source: { kind: 'user' } }, { surfaceOp: 'append' });
 
 const { events, inherited } = transplantEvents(base);
-assert.equal(events.some(e => e.type === 'execution/bound'), false);
-assert.equal(events.some(e => e.type === 'plugin:acp/session-bound'), false);
+// Record types the core map does not model are compared through a plain string view.
+const types: readonly string[] = events.map(e => e.type);
+assert.equal(types.includes('execution/bound'), false);
+assert.equal(types.includes('plugin:acp/session-bound'), false);
 assert.equal(events.some(e => e.type === 'model/selection'), false);
 events.forEach((e, i) => assert.equal(e.seq, i, `seq ${i}`));
-const seed = buildForkSeed(events, inherited - 1);
+const seed = buildForkSeed(events, (inherited - 1) as SessionSeq);
 seed.forEach((e, i) => assert.equal(e.seq, i, `seed seq ${i}`));
 assert.equal(seed[inherited].type, 'session/end-seed');
 assert.ok(seed.some(e => e.type === 'turn/end' && e.data.turn === 2), 'open turn closed');
 
 // The core accepts the transplanted history as a child Session.
-const child = Session.create('session-child', seed, { version: 4, id: 'session-child', createdAt: Date.now(), cwd: '/tmp', isSeeded: true }, inherited);
+const child = Session.create('session-child' as SessionId, seed, { version: 4, id: 'session-child' as SessionId, createdAt: Date.now(), cwd: '/tmp', isSeeded: true }, inherited as SessionLogOffset);
 assert.equal(child.snapshotEvents().length, seed.length);
 console.log('history transplant ok:', base.length, '->', inherited, '->', seed.length);

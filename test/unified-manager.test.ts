@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { UnifiedManager } from '../src/unified-manager.ts';
 import { cliEnvironment, selectOptions } from '../src/engines.ts';
-const fixture = resolve('test/unified-mock-agent.mjs');
+const fixture = resolve('test/unified-mock-agent.ts');
 const alice = { userId: 'alice', device: 'nas' }, bob = { userId: 'bob', device: 'nas' };
 async function setup(t, extra = {}) {
   const root = await mkdtemp(join(tmpdir(), 'unified-acp-'));

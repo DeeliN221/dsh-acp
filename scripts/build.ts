@@ -1,5 +1,5 @@
 // 用 esbuild 把 TS 入口打成 npm 包使用的 dist/mainchat-host.js。
-// 部署走 release-package.mjs 的候生产物；这里只服务 npm pack / 私有 registry。
+// 部署走 release-package.ts 的候生产物；这里只服务 npm pack / 私有 registry。
 import { build } from 'esbuild';
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';

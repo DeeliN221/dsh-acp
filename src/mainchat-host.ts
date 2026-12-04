@@ -247,7 +247,7 @@ export class AcpModelMetadata extends LlmAdapter {
       inputModalities: ['text', 'image'],
       ...(contextWindow > 0 ? { context: { contextWindow } } : {}),
       ...(efforts.length > 0 ? { reasoning: { efforts: efforts.map((id) => ({ id, name: id })) } } : {}),
-    } as LlmResolvedModelInfo;
+    } as unknown as LlmResolvedModelInfo;
   }
   async *stream(): AsyncGenerator<StreamChunk> {
     throw new Error('订阅模型通过外部 CLI 执行，请从订阅模型的对话继续。');

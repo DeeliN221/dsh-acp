@@ -4,7 +4,7 @@ import {mkdtemp,readFile,access} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {CopilotManager,subscriptionEnvironment} from '../src/manager.ts';
-const fixture=resolve('test/mock-agent.mjs');
+const fixture=resolve('test/mock-agent.ts');
 async function setup(t,extra={}) {const dir=await mkdtemp(join(tmpdir(),'dsh-acp-test-'));const m=new CopilotManager({workspaceRoot:join(dir,'work'),stateDir:join(dir,'state'),executable:process.execPath,args:[fixture],...extra});await m.ready;t.after(()=>m.close());return m;}
 async function until(fn){for(let i=0;i<200;i++){const r=fn();if(r)return r;await new Promise(r=>setTimeout(r,10));}throw new Error('condition timeout');}
 const approval=(s,p,optionId)=>({id:s.id,acpSessionId:s.acpSessionId,requestId:p.requestId,turnId:p.turnId,optionId});

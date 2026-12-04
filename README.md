@@ -69,8 +69,8 @@ peer 范围是 `>=0.2.3 <0.3.0`。若部署核心是预发布版（例如 `0.2.3
 
 ## 源码与构建
 
-- 源码是 TypeScript（`src/*.ts`），只有浏览器入口 `src/mainchat-client.js` 保持 JS；运行时不需要预编译——`node` 直接跑 `.ts`（Node 24 类型擦除），测试也直接跑源码。
-- `npm run typecheck`：`tsc --noEmit`（strict）。
+- 源码、测试与脚本都是 TypeScript（`src/*.ts`、`test/**/*.ts`、`scripts/*.ts`），只有浏览器入口 `src/mainchat-client.js` 保持 JS（浏览器不能执行 TS）；运行时不需要预编译——`node` 直接跑 `.ts`（Node 24 类型擦除），测试也直接跑源码。
+- `npm run typecheck`：`tsc --noEmit` 两个工程——`src` 用 strict（`tsconfig.json`），`test`/`scripts` 用宽松档（`tsconfig.test.json`，逐步收紧）。
 - `npm run build`：esbuild 把入口打成 `dist/mainchat-host.js`（peer 外置），供 `npm pack` / 私有 registry；`dist/` 不入库。
 
 ## 验证

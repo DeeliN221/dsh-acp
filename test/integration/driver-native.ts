@@ -2,25 +2,66 @@ import assert from 'node:assert/strict';
 import {
   AssistantStreamAccumulator, BlockAssembler, createAssistantMessage, createToolResultMessage,
 } from '@deepseek-ai/dsh-llm';
+import type { ImageBlock, MessageId, StreamChunk, UserMessage } from '@deepseek-ai/dsh-llm';
+import type { SessionId, SurfaceIntent } from '@deepseek-ai/dsh-session';
 import {
   AcpAgentDriver, acpPromptContent, normalizeTurnUsage, readUserMessage, validatePromptContent,
 } from '../../src/acp-driver.ts';
+import type { AcpBinding, AcpDriverDependencies, AcpManagerEvent, AcpManagerFacade, AcpSessionPort } from '../../src/acp-driver.ts';
 import { AcpModelMetadata } from '../../src/mainchat-host.ts';
 
-const binding = { id: 'b1', dshSessionId: 's1', engine: 'copilot', modelId: 'claude-sonnet-5.5', displayName: 'Claude Sonnet 5.5', userId: 'owner', device: 'device' };
-const imageBinding = { ...binding, initialize: { agentCapabilities: { promptCapabilities: { image: true } } } };
-const IMAGE = { type: 'image', attachment: { attachmentId: 'sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08', mediaType: 'image/png', bytes: 3, width: 1, height: 1, name: 'image.png' } };
+const binding: AcpBinding = { id: 'b1', dshSessionId: 's1', engine: 'copilot', modelId: 'claude-sonnet-5.5', displayName: 'Claude Sonnet 5.5', userId: 'owner', device: 'device' };
+const imageBinding: AcpBinding = { ...binding, initialize: { agentCapabilities: { promptCapabilities: { image: true } } } };
+const IMAGE: ImageBlock = { type: 'image', attachment: { attachmentId: 'sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08', mediaType: 'image/png', bytes: 3, width: 1, height: 1, name: 'image.png' } };
 
-function makeDriver({ events: seed = [], manager, approval, readImage, current = binding } = {}) {
-  const events = [...seed];
-  const listeners = new Set();
+/**
+ * One line in the fake Session log. Every append type carries a different
+ * payload and the fixture replays exactly what the driver wrote, so `data`
+ * stays untyped here; each numbered case below asserts the fields it reads back.
+ */
+interface FixtureEvent {
+  type: string;
+  data: any;
+  seq?: number;
+  time?: number;
+}
+
+/** The fixture Host dependencies a case may override; the rest keep their defaults. */
+interface FixtureOptions {
+  readonly events?: readonly FixtureEvent[];
+  readonly manager?: AcpManagerFacade;
+  readonly approval?: AcpDriverDependencies['requestApproval'];
+  readonly readImage?: AcpDriverDependencies['readImage'];
+  readonly current?: AcpBinding;
+}
+
+/** One manager notification the fake engine pushes: the wire type plus its wire payload. */
+type FixtureEmit = (type: string, data: unknown) => void;
+
+/** The fake Host one case drives: the driver plus every recorder it wrote into. */
+type DriverFixture = ReturnType<typeof makeDriver>;
+
+/**
+ * Push one wire notification to every subscriber the driver registered. The fake
+ * engine speaks the manager's wire vocabulary, so the event envelope is asserted
+ * once here instead of in every case.
+ */
+function notify(listeners: ReadonlySet<(event: AcpManagerEvent) => void>, type: string, data: unknown): void {
+  for (const listener of listeners) listener({ id: binding.id, type, data } as AcpManagerEvent);
+}
+
+function makeDriver({ events: seed = [], manager, approval, readImage, current = binding }: FixtureOptions = {}) {
+  const events: FixtureEvent[] = [...seed];
+  const listeners = new Set<(event: AcpManagerEvent) => void>();
   const approvals = [];
   const prompts = [];
   const records = [];
   const cancels = [];
   const state = { 'next-turn': [], 'next-step': [] };
+  // The core Session port is generic over its event map; this fake records
+  // whatever the driver appends, so it is asserted once at this boundary.
   const session = {
-    append(type, data, options) {
+    append(type: string, data: FixtureEvent['data'], options?: SurfaceIntent) {
       const event = { type, data, seq: events.length + 1, time: Date.now(), ...(options ?? {}) };
       events.push(event);
       // Minimal inbox projection so the driver observes its own splices.
@@ -31,9 +72,9 @@ function makeDriver({ events: seed = [], manager, approval, readImage, current =
     },
     snapshotEvents: () => events,
     ownEvents: () => events,
-  };
+  } as unknown as AcpSessionPort;
   const driver = new AcpAgentDriver({
-    id: 's1',
+    id: 's1' as SessionId,
     session,
     options: { provider: 'acp:copilot', model: 'claude-sonnet-5.5' },
     lastTurn: 0,
@@ -41,7 +82,6 @@ function makeDriver({ events: seed = [], manager, approval, readImage, current =
       inbox: () => state,
       modelSelection: () => ({ lastUsed: { execution: 'acp', provider: 'acp:copilot', model: 'claude-sonnet-5.5' } }),
     },
-    ctx: {},
     runtime: {
       createScope: () => ({ ctx: {} }),
       agentEvents: () => ({ emit() {} }),
@@ -72,15 +112,23 @@ function makeDriver({ events: seed = [], manager, approval, readImage, current =
   return { driver, events, listeners, approvals, prompts, records, cancels, state };
 }
 
-const tick = () => new Promise(resolve => setTimeout(resolve, 10));
-const textMessage = (id, text) => ({ id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } });
+const tick = () => new Promise<void>(resolve => setTimeout(resolve, 10));
+const textMessage = (id: string, text: string): UserMessage => ({ id: id as MessageId, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } });
 
-async function runTurn({ seed, approval, script, current }) {
+/** One scripted turn: the seed and overrides the case starts its driver from. */
+interface TurnOptions {
+  readonly seed?: readonly FixtureEvent[];
+  readonly approval?: AcpDriverDependencies['requestApproval'];
+  readonly current?: AcpBinding;
+  readonly script: (emit: FixtureEmit) => Promise<void>;
+}
+
+async function runTurn({ seed, approval, script, current }: TurnOptions): Promise<DriverFixture> {
   const ctx = makeDriver({ events: seed, approval, current });
   const signal = new AbortController().signal;
   ctx.driver.send(textMessage('m1', '列出目录'), 'next-turn', false);
   const turn = ctx.driver.turn(signal);
-  const emit = (type, data) => { for (const l of ctx.listeners) l({ id: binding.id, type, data }); };
+  const emit: FixtureEmit = (type, data) => notify(ctx.listeners, type, data);
   await tick();
   await script(emit);
   await turn;
@@ -88,14 +136,20 @@ async function runTurn({ seed, approval, script, current }) {
 }
 
 /** Drive the full wake loop so steering and retries can span turns. */
-async function runWake({ seed = [], current, before }) {
+interface WakeOptions {
+  readonly seed?: readonly FixtureEvent[];
+  readonly current?: AcpBinding;
+  readonly before?: (ctx: DriverFixture, emit: FixtureEmit) => Promise<void>;
+}
+
+async function runWake({ seed = [], current, before }: WakeOptions): Promise<DriverFixture> {
   const ctx = makeDriver({ events: seed, current });
-  const emit = (type, data) => { for (const l of ctx.listeners) l({ id: binding.id, type, data }); };
+  const emit: FixtureEmit = (type, data) => notify(ctx.listeners, type, data);
   if (before) await before(ctx, emit);
   return ctx;
 }
 
-const usageOf = events => events
+const usageOf = (events: readonly FixtureEvent[]) => events
   .filter(e => e.type === 'assistant/message' && e.data.usage)
   .reduce((total, e) => ({
     inputTokens: total.inputTokens + e.data.usage.inputTokens,
@@ -192,7 +246,7 @@ const usageOf = events => events
     script: async emit => { emit('turn_finished', { stopReason: 'end_turn' }); },
     seed: [],
   });
-  const message = { id: 'img-1', role: 'user', content: [{ type: 'text', text: '看图' }, IMAGE], source: { kind: 'user' } };
+  const message: UserMessage = { id: 'img-1' as MessageId, role: 'user', content: [{ type: 'text', text: '看图' }, IMAGE], source: { kind: 'user' } };
   const blocks = await acpPromptContent(message, { readImage: async () => ({ data: 'QUJD', mimeType: 'image/png' }), images: true });
   assert.deepEqual(blocks, [{ type: 'text', text: '看图' }, { type: 'image', data: 'QUJD', mimeType: 'image/png' }]);
   await assert.rejects(() => acpPromptContent(message, { readImage: async () => ({ data: 'QUJD', mimeType: 'image/png' }), images: false }), /未声明图片输入能力/);
@@ -210,15 +264,15 @@ const usageOf = events => events
   // binding whose engine never declared image input refuses before any RPC.
   const imageCtx = makeDriver({ current: imageBinding, readImage: async () => ({ data: 'QUJD', mimeType: 'image/png' }) });
   const signal = new AbortController().signal;
-  imageCtx.driver.send({ id: 'img-2', role: 'user', content: [{ type: 'image', attachment: IMAGE.attachment }, { type: 'text', text: '这张图' }], source: { kind: 'user' } }, 'next-turn', false);
+  imageCtx.driver.send({ id: 'img-2' as MessageId, role: 'user', content: [{ type: 'image', attachment: IMAGE.attachment }, { type: 'text', text: '这张图' }], source: { kind: 'user' } }, 'next-turn', false);
   const imageTurn = imageCtx.driver.turn(signal);
   await tick();
-  for (const listener of imageCtx.listeners) listener({ id: binding.id, type: 'turn_finished', data: { stopReason: 'end_turn' } });
+  notify(imageCtx.listeners, 'turn_finished', { stopReason: 'end_turn' });
   await imageTurn;
   assert.deepEqual(imageCtx.prompts[0].content, [{ type: 'text', text: '这张图' }, { type: 'image', data: 'QUJD', mimeType: 'image/png' }]);
 
   const blindCtx = makeDriver({ readImage: async () => ({ data: 'QUJD', mimeType: 'image/png' }) });
-  blindCtx.driver.send({ id: 'img-3', role: 'user', content: [{ type: 'image', attachment: IMAGE.attachment }], source: { kind: 'user' } }, 'next-turn', false);
+  blindCtx.driver.send({ id: 'img-3' as MessageId, role: 'user', content: [{ type: 'image', attachment: IMAGE.attachment }], source: { kind: 'user' } }, 'next-turn', false);
   await assert.rejects(() => blindCtx.driver.turn(new AbortController().signal), /未声明图片输入能力/);
   assert.equal(blindCtx.prompts.length, 0, 'no prompt is sent without declared capability');
 }
@@ -229,7 +283,7 @@ const usageOf = events => events
   const ctx = makeDriver();
   const native = ctx.driver.dependencies.manager.prompt;
   ctx.driver.dependencies.manager.prompt = async (...args) => { seen.push(args); return native(...args); };
-  const emit = (type, data) => { for (const l of ctx.listeners) l({ id: binding.id, type, data }); };
+  const emit: FixtureEmit = (type, data) => notify(ctx.listeners, type, data);
   ctx.driver.send(textMessage('m1', '把侧栏改成图标'), 'next-turn', true);
   await tick();
   assert.equal(seen.length, 1, 'first prompt issued');
@@ -261,7 +315,7 @@ const usageOf = events => events
 // 7. Usage keeps the turn total and feeds the context meter.
 {
   const ctx = makeDriver();
-  const emit = (type, data) => { for (const l of ctx.listeners) l({ id: binding.id, type, data }); };
+  const emit: FixtureEmit = (type, data) => notify(ctx.listeners, type, data);
   const signal = new AbortController().signal;
   ctx.driver.send(textMessage('m1', '统计测试'), 'next-turn', false);
   const turn = ctx.driver.turn(signal);
@@ -298,7 +352,7 @@ const usageOf = events => events
   const ctx = makeDriver();
   const native = ctx.driver.dependencies.manager.prompt;
   ctx.driver.dependencies.manager.prompt = async (...args) => { seen.push(args); return native(...args); };
-  const emit = (type, data) => { for (const l of ctx.listeners) l({ id: binding.id, type, data }); };
+  const emit: FixtureEmit = (type, data) => notify(ctx.listeners, type, data);
   ctx.driver.send(textMessage('m1', '你好'), 'next-turn', true);
   await tick();
   emit('turn_error', { message: '401 UNAUTHENTICATED: access token expired' });
@@ -321,7 +375,7 @@ const usageOf = events => events
   const ctx = makeDriver();
   const native = ctx.driver.dependencies.manager.prompt;
   ctx.driver.dependencies.manager.prompt = async (...args) => { seen.push(args); return native(...args); };
-  const emit = (type, data) => { for (const l of ctx.listeners) l({ id: binding.id, type, data }); };
+  const emit: FixtureEmit = (type, data) => notify(ctx.listeners, type, data);
   ctx.driver.send(textMessage('m1', '你好'), 'next-turn', true);
   await tick();
   emit('turn_error', { message: '401 UNAUTHENTICATED' });
@@ -335,17 +389,21 @@ const usageOf = events => events
 
 // 10. Subscription routes answer exact-model metadata without advertising models.
 {
-  const windows = new Map();
+  const windows = new Map<string, number>();
   const metadata = new AcpModelMetadata(windows);
   assert.deepEqual(metadata.providerInfo('acp:agy'), { id: 'acp:agy', name: 'Google Antigravity' });
-  assert.deepEqual(await metadata.listModels('acp:copilot'), [], 'no native catalog membership');
+  // The Host reaches adapters through the base contract: a provider for
+  // `listModels` and a request for `stream`, both ignored by this class.
+  const listModels: (provider: string) => Promise<readonly unknown[]> = metadata.listModels;
+  const stream: (request: unknown) => AsyncIterable<StreamChunk> = metadata.stream;
+  assert.deepEqual(await listModels('acp:copilot'), [], 'no native catalog membership');
   const bare = await metadata.resolveModel('acp:copilot', 'claude-sonnet-5.5');
   assert.deepEqual(bare.inputModalities, ['text', 'image']);
   assert.equal(bare.context, undefined, 'window absent until the engine advertises it');
   windows.set('copilot', 200000);
   const sized = await metadata.resolveModel('acp:copilot', 'claude-sonnet-5.5');
   assert.equal(sized.context.contextWindow, 200000);
-  await assert.rejects(async () => { for await (const _chunk of metadata.stream({})) { /* unused */ } }, /外部 CLI/);
+  await assert.rejects(async () => { for await (const _chunk of stream({})) { /* unused */ } }, /外部 CLI/);
 }
 
 console.log('driver tests ok');

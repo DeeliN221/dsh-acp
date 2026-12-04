@@ -1,9 +1,11 @@
 import { Session } from '@deepseek-ai/dsh-session';
+import type { SessionId } from '@deepseek-ai/dsh-session';
+import type { MessageId, ToolCallId } from '@deepseek-ai/dsh-llm';
 import { createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm';
 
-const s = Session.create('session-validate');
+const s = Session.create('session-validate' as SessionId);
 s.append('turn/start', { turn: 1 });
-s.append('user/message', { id: 'm1', role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }, { surfaceOp: 'append' });
+s.append('user/message', { id: 'm1' as MessageId, role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }, { surfaceOp: 'append' });
 s.append('step/start', { turn: 1, step: 1 });
 s.append('assistant/message', {
   turn: 1, step: 1,
@@ -13,8 +15,8 @@ s.append('assistant/message', {
 }, { surfaceOp: 'append' });
 s.append('step/end', { turn: 1, step: 1 });
 s.append('step/start', { turn: 1, step: 2 });
-s.append('tool/call', { turn: 1, step: 2, callId: 'call-1', name: 'bash', arguments: '{"command":"ls","description":"list"}' });
-s.append('tool/result', { turn: 1, step: 2, message: createToolResultMessage({ callId: 'call-1', content: [{ type: 'text', text: 'a.txt' }], isError: false }) }, { surfaceOp: 'append' });
+s.append('tool/call', { turn: 1, step: 2, callId: 'call-1' as ToolCallId, name: 'bash', arguments: '{"command":"ls","description":"list"}' });
+s.append('tool/result', { turn: 1, step: 2, message: createToolResultMessage({ callId: 'call-1' as ToolCallId, content: [{ type: 'text', text: 'a.txt' }], isError: false }) }, { surfaceOp: 'append' });
 s.append('step/end', { turn: 1, step: 2 });
 s.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
 console.log('valid', s.snapshotEvents().length, 'events');
@@ -23,11 +25,11 @@ console.log('valid', s.snapshotEvents().length, 'events');
 // `request/context` is the client's context-window source, the image user
 // message carries a durable attachment reference, and every attempt settles
 // with a self-consistent usage sample so the per-turn panel stays derivable.
-const parity = Session.create('session-parity');
+const parity = Session.create('session-parity' as SessionId);
 parity.append('turn/start', { turn: 1 });
 parity.append('request/context', { provider: 'acp:copilot', model: 'claude-sonnet-5.5', contextWindow: 200000 });
 parity.append('user/message', {
-  id: 'm2',
+  id: 'm2' as MessageId,
   role: 'user',
   content: [
     { type: 'text', text: '这张图' },

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sessionPermission, autoAllows } from '../src/permission-policy.ts';
+import type { PermissionKnobs } from '../src/permission-policy.ts';
 
 test('a danger-full-access sandbox with an ask policy never auto-allows', () => {
   // The core `auto` preset is {sandbox:'danger-full-access', approval:'ask'}: the
@@ -21,7 +22,8 @@ test('a restricted sandbox keeps the approval path', () => {
 
 test('absent or unknown knobs fall back to the approval path', () => {
   assert.equal(autoAllows({ approval: null, sandbox: 'danger-full-access' }), false);
-  assert.equal(autoAllows({}), false);
+  // A preset that never wrote either knob: the fold reports no permission at all.
+  assert.equal(autoAllows({} as PermissionKnobs), false);
   assert.equal(autoAllows(undefined), false);
 });
 
