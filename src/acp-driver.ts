@@ -791,8 +791,8 @@ class TurnSteps {
   declare context: AcpContextObservation | null;
   declare contextWindow: number;
   /** Tool calls advertised in the open step that have not settled yet. */
-  declare outstanding: Map<Llm.ToolCallId, number>;
-  constructor(driver: AcpAgentDriver, turn: number, selection: AcpModelSelection) { this.driver = driver; this.turn = turn; this.selection = selection; this.step = 0; this.live = null; this.hasTool = false; this.estimated = 0; this.context = null; this.contextWindow = 0; this.outstanding = new Map(); }
+  declare outstanding: Set<Llm.ToolCallId>;
+  constructor(driver: AcpAgentDriver, turn: number, selection: AcpModelSelection) { this.driver = driver; this.turn = turn; this.selection = selection; this.step = 0; this.live = null; this.hasTool = false; this.estimated = 0; this.context = null; this.contextWindow = 0; this.outstanding = new Set(); }
   open(): void {
     this.step += 1;
     this.driver.session.append('step/start', { turn: this.turn, step: this.step });
@@ -802,7 +802,9 @@ class TurnSteps {
   }
   /** Text after a tool belongs to the next model step, matching native turns. */
   ensureTextStep(): void {
-    if (this.hasTool) this.split();
+    // Closing the step while a tool row is open would push the engine's result
+    // into a step that no longer accepts it, so the text waits for settlement.
+    if (this.hasTool && this.outstanding.size === 0) this.split();
   }
   /**
    * Close the streaming attempt and open its successor.
@@ -900,7 +902,7 @@ class TurnSteps {
       turn: this.turn, step: this.step, callId: update.toolCallId,
       name, arguments: args,
     });
-    this.outstanding.set(update.toolCallId, this.step);
+    this.outstanding.add(update.toolCallId);
   }
   toolResult(update: AcpToolCallUpdate, settled: Set<Llm.ToolCallId>): void {
     if (settled.has(update.toolCallId)) return;
@@ -925,7 +927,7 @@ class TurnSteps {
    */
   private settleOutstanding(): void {
     if (this.outstanding.size === 0) return;
-    for (const callId of [...this.outstanding.keys()]) {
+    for (const callId of [...this.outstanding]) {
       const message = this.driver.runtime.createToolResultMessage({
         callId,
         content: [{ type: 'text', text: '工具调用未在本步骤内返回结果，结果未记录。' }],
@@ -1363,9 +1365,10 @@ export class AcpAgentDriver {
             } else if (update.sessionUpdate === 'tool_call') {
               attemptSafety.tool = true; this.turnHadTool = true;
               flushNotices();
-              // A tool call ends the text that introduced it; the row opens in the
-              // next step so replay interleaves exactly like a native turn.
-              steps.split();
+              // A tool call ends the text that introduced it. A call with no
+              // leading text keeps the current step open, so consecutive calls
+              // and their results stay in the step that advertised them.
+              if (steps.live !== null && !steps.live.empty) steps.split();
               steps.toolCall(update, seenCalls);
             } else if (update.sessionUpdate === 'tool_call_update') {
               attemptSafety.tool = true; this.turnHadTool = true;

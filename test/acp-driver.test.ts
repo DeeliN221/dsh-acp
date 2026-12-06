@@ -551,11 +551,17 @@ test('usage samples keep the turn total exact and publish the live context windo
   assert.equal(sum.output, 40, 'output total stays exact');
   const call = h.events.find(e => e.type === 'tool/call');
   const callIndex = h.events.findIndex(e => e.type === 'tool/call');
-  // The stored format rejects a call no assistant message advertised first, so
-  // the driver must commit that advertisement before the call row.
-  const advertised = h.events.slice(0, callIndex).some(e =>
-    e.type === 'assistant/message' && e.data.message.content.some(b => b.type === 'tool-call' && b.id === 'c9'));
-  assert(advertised, 'tool/call must be preceded by its advertising assistant message');
+  // The stored format rejects a call no assistant message advertised first: the
+  // advertisement must be committed immediately before it, in the same step,
+  // carrying the exact identity and arguments the call row repeats.
+  const advertisement = h.events[callIndex - 1];
+  assert.equal(advertisement.type, 'assistant/message', 'tool/call must open right after its advertisement');
+  assert.equal(advertisement.data.turn, call.data.turn);
+  assert.equal(advertisement.data.step, call.data.step);
+  const block = advertisement.data.message.content.find(b => b.type === 'tool-call');
+  assert.equal(block.id, 'c9');
+  assert.equal(block.name, call.data.name);
+  assert.equal(block.arguments, call.data.arguments);
   assert.equal(call.data.name, 'bash');
   assert.deepEqual(JSON.parse(call.data.arguments), { command: 'ls', description: 'list' });
   const result = h.events.find(e => e.type === 'tool/result');

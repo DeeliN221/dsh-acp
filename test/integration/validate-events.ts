@@ -15,6 +15,11 @@ s.append('assistant/message', {
 }, { surfaceOp: 'append' });
 s.append('step/end', { turn: 1, step: 1 });
 s.append('step/start', { turn: 1, step: 2 });
+s.append('assistant/message', {
+  turn: 1, step: 2,
+  message: createAssistantMessage({ content: [{ type: 'tool-call', id: 'call-1' as ToolCallId, name: 'bash', arguments: '{"command":"ls","description":"list"}' }], source: { provider: 'acp:copilot', model: 'claude-sonnet-5.5' } }),
+  stream: [],
+}, { surfaceOp: 'append' });
 s.append('tool/call', { turn: 1, step: 2, callId: 'call-1' as ToolCallId, name: 'bash', arguments: '{"command":"ls","description":"list"}' });
 s.append('tool/result', { turn: 1, step: 2, message: createToolResultMessage({ callId: 'call-1' as ToolCallId, content: [{ type: 'text', text: 'a.txt' }], isError: false }) }, { surfaceOp: 'append' });
 s.append('step/end', { turn: 1, step: 2 });
