@@ -770,6 +770,36 @@ test('pre-step middleware contributes recall context to the same prompt', async 
   assert.equal(sent[1].text, 'what did we decide?');
   h.terminal(); await h.driver.whenIdle();
 });
+test('seeded instructions and skill catalog reach a fresh engine once; delivered context is recorded', async () => {
+  const contextMessage = (text: string, source: Record<string, unknown>) => ({ ...message(text), source }) as unknown as Llm.UserMessage;
+  const fresh = contextMessage('SKILLS: fresh catalog', { kind: 'skill-catalog', form: 'catalog', entries: [] });
+  let contribute: Llm.UserMessage[] = [];
+  const hostRuntime = { createScope: () => ({ ctx: {} }), agentEvents: () => ({
+    emit() {},
+    waterfall: (_name, payload) => Promise.resolve({ kind: 'enter', messages: [...payload.messages, ...contribute] }),
+  }) };
+  const h = harness({ hostRuntime: hostRuntime as never });
+  // The parent's history, inherited by an engine-switched Session: producers see it and stay silent.
+  h.events.push({ type: 'user/message', data: contextMessage('AGENTS: old baseline', { kind: 'agent-instructions', form: 'instructions', baseline: true, changes: [] }) });
+  h.events.push({ type: 'user/message', data: contextMessage('AGENTS: current baseline', { kind: 'agent-instructions', form: 'instructions', baseline: true, changes: [] }) });
+  h.events.push({ type: 'user/message', data: contextMessage('AGENTS: later edit', { kind: 'agent-instructions', form: 'instructions', changes: [] }) });
+  h.events.push({ type: 'user/message', data: contextMessage('SKILLS: inherited catalog', { kind: 'skill-catalog', form: 'catalog', entries: [] }) });
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('first')); await checkpoint();
+  const first = h.calls.find(call => call.text).text[0].text;
+  assert.match(first, /AGENTS: current baseline[\s\S]*AGENTS: later edit[\s\S]*SKILLS: inherited catalog/);
+  assert.doesNotMatch(first, /old baseline/);
+  h.terminal(); await h.driver.whenIdle();
+  // Replayed once: the engine keeps it, so the next prompt carries only new context, which is persisted.
+  contribute = [fresh];
+  h.driver.followup(message('second')); await checkpoint();
+  const second = h.calls.filter(call => call.text).at(-1).text[0].text;
+  assert.doesNotMatch(second, /AGENTS:/);
+  assert.match(second, /SKILLS: fresh catalog/);
+  h.terminal(); await h.driver.whenIdle();
+  assert(h.events.some(event => event.type === 'user/message' && event.data.id === fresh.id));
+  assert.doesNotMatch(h.driver.continuationTranscript(), /SKILLS:|AGENTS:/);
+});
 test('restoreInterrupted returns the interrupted claim to the durable queue', () => {
   const interrupted = message('work the crash interrupted');
   const h = harness({ claim: { pending: [], interrupted: [interrupted] } });
