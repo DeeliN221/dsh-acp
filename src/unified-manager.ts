@@ -91,6 +91,7 @@ export interface EngineSnapshot extends Omit<SessionSnapshot, 'models' | 'config
   models: ModelState;
   configOptions: ConfigOption[];
   'readonly': boolean;
+  /** `resumable` until the workspace archives the conversation; then `readonly_archive`. */
   recovery: string;
 }
 
@@ -103,6 +104,14 @@ export interface SessionView extends EngineSnapshot {
   modelId: string | null;
   displayName: string | null | undefined;
   pending: HostPermission[];
+}
+
+/** One persisted binding as the Host re-attaches it after a restart, without its journal. */
+export interface DurableSessionHandle extends Binding {
+  readonly state: string;
+  readonly acpSessionId?: string;
+  readonly initialize?: unknown;
+  'readonly': boolean;
 }
 
 /** Identity plus the plugin session id; a Host may also assert the DSH session id. */
@@ -232,8 +241,11 @@ class EngineManager extends CopilotManager {
     if (!id) return value;
     const s = this.get(id);
     if (s.switching && s.previousModelState) Object.assign(value, s.previousModelState);
+    // Only an explicit archive is read-only. A recovered or disconnected
+    // session is resumable: its binding still names the engine session, and the
+    // next prompt reopens it (see CopilotManager.resume).
     return { ...value, state: value.state === 'archived' ? 'archived' : s.loginRequired ? 'login_required' : value.state,
-      readonly: value.state === 'archived', recovery: 'readonly_archive',
+      readonly: value.state === 'archived', recovery: value.state === 'archived' ? 'readonly_archive' : 'resumable',
       models: s.loginRequired ? { currentModelId: null, availableModels: [] } : modelState(this.engine, value.models, value.configOptions),
       configOptions: s.loginRequired ? [] : filterConfig(this.engine, value.configOptions),
       events: value.events.map(event => exposedEvent(event, this.engine, s.loginRequired)) };
@@ -451,6 +463,27 @@ export class UnifiedManager {
     await this.ready; const who = identity(input); const b = this.bindings.get(input.id);
     if (!b || identityKey(b) !== identityKey(who) || (input.dshSessionId && input.dshSessionId !== b.dshSessionId)) throw new Error('Session does not belong to this identity');
     return { b, manager: await this.managerFor(who, b.engine) };
+  }
+  /**
+   * The durable handles this identity owns, for a Host re-attaching after a restart.
+   *
+   * Deliberately journal-free: a recovered deployment can hold hundreds of
+   * bindings, and event projection is only needed for a session being viewed.
+   *
+   * @param who - owner identity.
+   * @returns one handle per persisted binding of that identity.
+   */
+  async durableHandles(who: IdentityInput): Promise<DurableSessionHandle[]> {
+    await this.ready;
+    const target = identity(who);
+    const handles: DurableSessionHandle[] = [];
+    for (const binding of this.bindings.values()) {
+      if (identityKey(binding) !== identityKey(target)) continue;
+      const manager = await this.managerFor(binding, binding.engine);
+      const session = manager.sessions.get(binding.id);
+      handles.push({ ...binding, state: session?.state ?? 'suspended', ...(session?.acpSessionId === undefined ? {} : { acpSessionId: session.acpSessionId }), ...(session?.initialize === undefined ? {} : { initialize: session.initialize }), 'readonly': session?.state === 'archived' });
+    }
+    return handles;
   }
   async snapshot(input: SessionRef): Promise<SessionView>;
   async snapshot(input: SessionListRef): Promise<SessionView[]>;

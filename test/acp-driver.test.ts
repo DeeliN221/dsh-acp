@@ -49,6 +49,8 @@ interface HarnessOptions {
   readonly readImage?: NonNullable<AcpDriverDependencies['readImage']>;
   readonly permissionKnobs?: NonNullable<AcpDriverDependencies['permissionKnobs']>;
   readonly initialize?: AcpBinding['initialize'];
+  readonly state?: string;
+  readonly claim?: { readonly pending: readonly Llm.UserMessage[]; readonly interrupted: readonly Llm.UserMessage[] };
 }
 /** Dependencies these fixtures pass without an approval bridge: no such suite reaches a permission request. */
 const fixtureDependencies = (dependencies: Partial<AcpDriverDependencies>): AcpDriverDependencies => dependencies as unknown as AcpDriverDependencies;
@@ -61,10 +63,10 @@ type Subscriber = (event: AcpManagerEvent) => void;
 
 // Explicit contract/barrier fixture, not a built DSH Session. It enforces event
 // ordering and projection-before-return, so tests cannot hide inbox or turn races.
-function harness({ bound = true, approval = async () => 'allowed-once', runtime: override, hostRuntime: hostOverride, releaseBinding, inputCtx, scopeFactory, requestApproval, readImage, permissionKnobs, initialize }: HarnessOptions = {}) {
+function harness({ bound = true, approval = async () => 'allowed-once', runtime: override, hostRuntime: hostOverride, releaseBinding, inputCtx, scopeFactory, requestApproval, readImage, permissionKnobs, initialize, state = 'idle', claim }: HarnessOptions = {}) {
   const events = [], live = [], frames = [], listeners = new Set<(event: AcpManagerEvent) => void>(), calls = [], approvals = [];
-  let inbox = { 'next-turn': [], 'next-step': [] }, model = { pending: null, lastUsed: null }, openTurn = null, openStep = null;
-  const binding: FixtureBinding = { id: 'plugin-session', dshSessionId: 'dsh-session', userId: 'alice', device: 'nas', engine: 'copilot', cwd: '/work', modelId: 'claude-real', displayName: 'Claude Real', state: 'idle', ...(initialize === undefined ? {} : { initialize }) };
+  let inbox = { 'next-turn': [], 'next-step': [], ...(claim === undefined ? {} : { claim }) }, model = { pending: null, lastUsed: null }, openTurn = null, openStep = null;
+  const binding: FixtureBinding = { id: 'plugin-session', dshSessionId: 'dsh-session', userId: 'alice', device: 'nas', engine: 'copilot', cwd: '/work', modelId: 'claude-real', displayName: 'Claude Real', state, ...(initialize === undefined ? {} : { initialize }) };
   const session = { append(type, data, opts) {
     if (type === 'turn/start') { assert.equal(openTurn, null); openTurn = data.turn; }
     if (type === 'step/start') { assert.equal(openTurn, data.turn); assert.equal(openStep, null); openStep = data.step; }
@@ -75,7 +77,7 @@ function harness({ bound = true, approval = async () => 'allowed-once', runtime:
     if (type === 'agent/inbox/spliced') inbox = { ...inbox, [data.target]: inbox[data.target].toSpliced(data.start, data.removedCount ?? 0, ...structuredClone(data.inserted)) };
     if (type === 'execution/model-confirmed') model = { pending: null, lastUsed: structuredClone(data) };
     const e = { type, data: structuredClone(data), seq: events.length as SessionSeq, time: Date.now() }; events.push(e); return e;
-  } };
+  }, snapshotEvents() { return events.map(e => ({ ...e })); } };
   // Stand-ins for the Host's core helpers: the fixture keeps its own chunk/block
   // state and logs plain records, so the accumulator and assembler carry no
   // member of the core classes (which own private state).
@@ -188,7 +190,7 @@ test('provider requires only message helpers in its own runtime', () => {
 test('construction does no I/O and readonly archive never replays pending input', async () => {
   const h = harness({ bound: false }); assert.equal(h.driver.status, 'idle'); assert.equal(h.calls.length, 0); assert.equal(h.events.length, 0); assert.equal(h.listeners.size, 0);
   assert.throws(() => h.driver.followup(message('do not resend')), /仅保留历史记录/);
-  assert.throws(() => h.driver.steer(message('steer')), /仅保留历史记录/); assert.throws(() => (h.driver.inject as (message: Llm.UserMessage) => void)(message('context')), /暂不支持/);
+  assert.throws(() => h.driver.steer(message('steer')), /仅保留历史记录/); assert.throws(() => (h.driver.inject as (message: Llm.UserMessage) => void)(message('context')), /仅保留历史记录/);
   await h.driver.whenIdle(); assert.equal(h.calls.length, 0);
 });
 test('one user message calls one ACP prompt and commits native stream and turn boundaries', async () => {
@@ -722,4 +724,69 @@ test('steer after a tool call resends only the interruption, never the original 
   assert.ok(h.events.some(e => e.type === 'plugin:acp/diagnostic' && e.data.kind === 'steer-replay-skipped'));
   h.terminal();
   await h.driver.whenIdle();
+});
+
+// ---- resume / injection (ACP continuation) -------------------------------
+
+test('injected context rides in front of the next prompt and is drained once', async () => {
+  const h = harness(); h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.inject(message('MEMORY: the deployment uses port 3085'));
+  assert.equal(h.driver.inbox.nextStep.length, 1);
+  h.driver.followup(message('hello')); await checkpoint();
+  const sent = h.calls.find(call => call.text).text;
+  assert.equal(sent[0].type, 'text');
+  assert.match(sent[0].text, /MEMORY: the deployment uses port 3085/);
+  assert.equal(sent[1].text, 'hello');
+  assert.equal(h.driver.inbox.nextStep.length, 0);
+  assert(h.events.some(event => event.type === 'plugin:acp/diagnostic' && event.data.kind === 'prompt-context'));
+  h.terminal(); await h.driver.whenIdle();
+});
+test('pre-step middleware contributes recall context to the same prompt', async () => {
+  const recall = message('RECALL: earlier work chose the 0600 socket');
+  const hostRuntime = { createScope: () => ({ ctx: {} }), agentEvents: () => ({
+    emit() {},
+    waterfall(name, payload) {
+      assert.equal(name, 'agent/pre-step'); assert.equal(payload.step, 1); assert.equal(payload.messages.length, 1);
+      return Promise.resolve({ kind: 'enter', messages: [...payload.messages, recall] });
+    },
+  }) };
+  const h = harness({ hostRuntime: hostRuntime as never });
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('what did we decide?')); await checkpoint();
+  const sent = h.calls.find(call => call.text).text;
+  assert.match(sent[0].text, /RECALL: earlier work chose the 0600 socket/);
+  assert.equal(sent[1].text, 'what did we decide?');
+  h.terminal(); await h.driver.whenIdle();
+});
+test('restoreInterrupted returns the interrupted claim to the durable queue', () => {
+  const interrupted = message('work the crash interrupted');
+  const h = harness({ claim: { pending: [], interrupted: [interrupted] } });
+  h.driver.inbox.restoreInterrupted();
+  assert.deepEqual(h.driver.inbox.nextTurn.map(entry => entry.id), [interrupted.id]);
+  // A second re-entry cannot duplicate the same message.
+  h.driver.inbox.restoreInterrupted();
+  assert.equal(h.driver.inbox.nextTurn.length, 1);
+});
+test('a recovered binding hands the visible history to the first prompt as a preamble', async () => {
+  const h = harness({ state: 'suspended' });
+  // Prior visible history, as a recovered Session log carries it.
+  h.events.push({ type: 'user/message', data: message('remember ACP_PROBE_ONE') });
+  h.events.push({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'OK' }] } } });
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('carry on')); await checkpoint();
+  const options = h.calls.find(call => call.text).options;
+  assert.match(options.continuation, /【会话续跑】/);
+  assert.match(options.continuation, /remember ACP_PROBE_ONE/);
+  assert.match(options.continuation, /助手：OK/);
+  h.terminal(); await h.driver.whenIdle();
+  // The next turn no longer needs it: the engine session is live again.
+  h.driver.followup(message('next')); await checkpoint();
+  assert.equal(h.calls.filter(call => call.text).at(-1).options.continuation, undefined);
+  h.terminal(); await h.driver.whenIdle();
+});
+test('an archived binding stays read-only and never sends', () => {
+  const h = harness({ state: 'archived' });
+  assert.throws(() => h.driver.followup(message('too late')), /仅保留历史记录/);
+  assert.throws(() => h.driver.inject(message('context')), /仅保留历史记录/);
+  assert.equal(h.calls.length, 0);
 });

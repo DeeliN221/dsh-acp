@@ -57,8 +57,11 @@ test('dynamic config updates feed filtered models and confirmed switch persists 
   await assert.rejects(m.setModel({ ...alice, id: s.id, modelId: 'claude-fail' }));
   assert.equal((await m.snapshot({ ...alice, id: s.id })).models.currentModelId, 'claude-dynamic');
   await m.close(); const archive = new UnifiedManager(options); await archive.ready; t.after(() => archive.close());
-  view = await archive.snapshot({ ...alice, id: s.id }); assert.equal(view.state, 'archived'); assert.equal(view.readonly, true); assert.equal(view.modelId, 'claude-dynamic');
-  await assert.rejects(archive.prompt({ ...alice, id: s.id, text: 'resume' }), /archived/);
+  view = await archive.snapshot({ ...alice, id: s.id }); assert.equal(view.state, 'suspended'); assert.equal(view.readonly, false); assert.equal(view.recovery, 'resumable'); assert.equal(view.modelId, 'claude-dynamic');
+  // A restart is not an archive: the same DSH session takes a new prompt and
+  // rebuilds the engine side (the fixture does not declare session/load).
+  const receipt = await archive.prompt({ ...alice, id: s.id, text: 'resume' }); assert.equal(receipt.resumed, 'new');
+  await archive.waitForTurn({ ...alice, id: s.id }); assert.equal((await archive.snapshot({ ...alice, id: s.id })).state, 'idle');
 });
 test('legacy set_model waits for acknowledgement and rejection leaves confirmed model intact', async t => {
   const { m, cwd } = await setup(t, { engines: { copilot: { executable: process.execPath, args: [fixture, '--legacy'] } } });

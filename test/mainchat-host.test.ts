@@ -26,10 +26,10 @@ interface FixtureSession{header:{cwd:string};snapshotEvents?():readonly FixtureE
 interface FixtureAgent{id:string;status:string;session:FixtureSession}
 async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=false,refuseXhigh=false,discoveryIdleMs=undefined,catalogTtlMs=undefined,closeDiscoveryAfterRead=undefined}={}){
  const root=await mkdtemp(join(tmpdir(),'acp-host-lifecycle-')),home=join(root,'home'),cwd=join(root,'cwd');await mkdir(home);await mkdir(cwd);
- const callbacks=new Map(),effects=[],agents=new Map(),createdInputs=[];let provider,refreshes=0;
+ const callbacks=new Map(),effects=[],agents=new Map(),createdInputs=[],archivedIds=[];let provider,refreshes=0;
  const workspace={sessionIds:['native'],async attachSession(id){if(attachFails)throw Error('attach failed');this.sessionIds.push(id);}};
  const ctx={logger:{error(){}},effect(fn){effects.push(fn());},on(name,fn){callbacks.set(name,fn);return()=>callbacks.delete(name);},emit(name){if(name==='external-agents/catalog-updated'){refreshes++;if(refreshes<5)queueMicrotask(()=>host.catalog());}},
- sessionProjections:{async register(){return {stateOf:()=>({approval:null,sandbox:null})};}},llm:{register(){return ()=>{};}},workspaceRegistry:{list:()=>[workspace]},agents:{executionOf:()=> 'acp',get:id=>agents.get(id)?.agent,registerDriver(_name,p){provider=p;return()=>{};},async create(input){
+ sessionProjections:{async register(){return {stateOf:()=>({approval:null,sandbox:null})};}},llm:{register(){return ()=>{};}},workspaceRegistry:{list:()=>[workspace],archivedSessionIds:archivedIds},agents:{executionOf:()=> 'acp',get:id=>agents.get(id)?.agent,registerDriver(_name,p){provider=p;return()=>{};},async create(input){
   createdInputs.push(input);
   const inboxState={'next-turn':[],'next-step':[]};
   const session={header:input.meta,events:[],append(type,data){const event={type,data,seq:session.events.length+1,time:Date.now()};session.events.push(event);if(type==='agent/inbox/spliced')inboxState[data.target]=inboxState[data.target].toSpliced(data.start,data.removedCount??0,...structuredClone(data.inserted));return event;}};
@@ -43,7 +43,10 @@ async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=fals
  await host[Service.init]();
  t.after(async()=>{for(const dispose of effects.reverse())await dispose?.();await host.manager.close();});
  const native:FixtureAgent={id:'native',status:'idle',session:{header:{cwd}}};
- return {host,ctx,agents,native,cwd,createdInputs,callbacks,get refreshes(){return refreshes},select:()=>host.selectModel(native as HostAgentDouble,{provider:'acp:copilot',model:'claude-live'})};
+ // The workspace registry is authoritative for archival: record before the
+ // archive event so binding release sees it, exactly like a real Host.
+ const archive=async id=>{archivedIds.push(id);return callbacks.get('workspace/session-archived')({sessionId:id});};
+ return {host,ctx,agents,native,cwd,createdInputs,callbacks,archive,get refreshes(){return refreshes},select:()=>host.selectModel(native as HostAgentDouble,{provider:'acp:copilot',model:'claude-live'})};
 }
 test('archive and owner dispose release exact CLI slots while discovery retains its budget',async t=>{
  const h=await setup(t);await h.host.catalog();const probe=h.host.probes.get('copilot');assert(probe);
@@ -51,9 +54,11 @@ test('archive and owner dispose release exact CLI slots while discovery retains 
  await assert.rejects(h.select(),/对话过多/);assert.equal(h.host.handles.size,7);
  const untouched=h.host.bindings.get(ids[1]);
  await h.callbacks.get('workspace/session-archived')({sessionId:'foreign'});assert.equal(h.host.handles.size,7);
- await h.callbacks.get('workspace/session-archived')({sessionId:ids[0]});assert(!h.host.bindings.has(ids[0]));assert(!h.host.handles.has(ids[0]));
+ await h.archive(ids[0]);assert(!h.host.bindings.has(ids[0]));assert(!h.host.handles.has(ids[0]));
  assert.equal(h.host.bindings.get(ids[1]),untouched);assert.equal((await h.host.manager.snapshot({...h.host.identity,id:probe.id})).state,'idle');
- for(let i=0;i<10;i++){const {sessionId}=await h.select();await h.agents.get(sessionId).dispose();assert(!h.host.handles.has(sessionId));assert(!h.host.bindings.has(sessionId));}
+ // A disposed handle is not an archived conversation: the durable mapping stays,
+ // so reopening the same Session resumes it instead of turning read-only.
+ for(let i=0;i<10;i++){const {sessionId}=await h.select();await h.agents.get(sessionId).dispose();assert(!h.host.handles.has(sessionId));assert(h.host.bindings.has(sessionId));}
  assert.equal(h.host.handles.size,6);assert.equal(h.refreshes,0);
 });
 test('failed post-publication creation closes its CLI and drops Host handles',async t=>{

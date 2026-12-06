@@ -1,13 +1,25 @@
 // Synthetic ACP agent, no network/model use. The protocol crosses real stdio pipes.
 import { agent, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
-import type { ToolCall } from '@agentclientprotocol/sdk';
+import type { SessionConfigOption, ToolCall } from '@agentclientprotocol/sdk';
 import { Readable, Writable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 const sessions=new Map();
-const app=agent().onRequest('initialize',()=>({protocolVersion:PROTOCOL_VERSION,agentCapabilities:{loadSession:false},agentInfo:{name:'SYNTHETIC ACP fixture',version:'1'}}))
-.onRequest('session/new',async({params,client})=>{const sessionId=randomUUID();sessions.set(sessionId,{cwd:params.cwd});if(process.argv.includes('--early-update')){await client.notify('session/update',{sessionId:'wrong-session',update:{sessionUpdate:'available_commands_update',availableCommands:[{name:'wrong',description:'must not be replayed'}]}});await client.notify('session/update',{sessionId,update:{sessionUpdate:'available_commands_update',availableCommands:[{name:'usage',description:'fixture usage'}]}});}return {sessionId,models:{currentModelId:'mock-only',availableModels:[{modelId:'mock-only',name:'Synthetic fixture'}]}};})
+// `--load-session` makes this fixture declare (and answer) ACP `session/load`,
+// the capability the real engines advertise; the default keeps the old shape.
+const loadable=process.argv.includes('--load-session');
+const models={currentModelId:'mock-only',availableModels:[{modelId:'mock-only',name:'Synthetic fixture'},{modelId:'mock-preferred',name:'Synthetic preferred'}]};
+const effort={id:'reasoning_effort',name:'Reasoning Effort',category:'thought_level',type:'select' as const,currentValue:'medium',options:[{value:'low',name:'low'},{value:'medium',name:'medium'},{value:'high',name:'high'},{value:'xhigh',name:'xhigh'}]};
+const configOptions=():SessionConfigOption[]=>[{id:'model',name:'Model',category:'model',type:'select' as const,currentValue:models.currentModelId,options:models.availableModels.map(entry=>({value:entry.modelId,name:entry.name}))},effort];
+const app=agent().onRequest('initialize',()=>({protocolVersion:PROTOCOL_VERSION,agentCapabilities:{loadSession:loadable},agentInfo:{name:'SYNTHETIC ACP fixture',version:'1'}}));
+// The pinned SDK types predate `session/load`; register the handler on the same
+// app at its wire shape instead of widening every neighbouring overload.
+(app as unknown as { onRequest(method: string, handler: (context: { params: { sessionId: string; cwd: string } }) => unknown): unknown })
+ .onRequest('session/load',({params})=>{if(!loadable)throw new Error('session/load is not supported by this fixture');sessions.set(params.sessionId,{cwd:params.cwd,loaded:true});return {models,configOptions:configOptions()};});
+app.onRequest('session/new',async({params,client})=>{const sessionId=randomUUID();sessions.set(sessionId,{cwd:params.cwd});if(process.argv.includes('--early-update')){await client.notify('session/update',{sessionId:'wrong-session',update:{sessionUpdate:'available_commands_update',availableCommands:[{name:'wrong',description:'must not be replayed'}]}});await client.notify('session/update',{sessionId,update:{sessionUpdate:'available_commands_update',availableCommands:[{name:'usage',description:'fixture usage'}]}});}return {sessionId,models,configOptions:configOptions()};})
+// A resumed engine session re-applies the conversation's confirmed model/effort.
+.onRequest('session/set_config_option',async({params})=>{if(params.configId==='model')models.currentModelId=String(params.value);if(params.configId===effort.id)effort.currentValue=String(params.value);return {configOptions:configOptions()};})
 .onNotification('session/cancel',({params})=>{sessions.get(params.sessionId)?.cancel?.();})
 .onRequest('session/prompt',async({params,client})=>{
  const s=sessions.get(params.sessionId),first=params.prompt[0],text=first.type==='text'?first.text:undefined;
