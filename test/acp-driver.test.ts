@@ -550,6 +550,12 @@ test('usage samples keep the turn total exact and publish the live context windo
   assert.equal(sum.input, 640, 'prompt side is the live context share');
   assert.equal(sum.output, 40, 'output total stays exact');
   const call = h.events.find(e => e.type === 'tool/call');
+  const callIndex = h.events.findIndex(e => e.type === 'tool/call');
+  // The stored format rejects a call no assistant message advertised first, so
+  // the driver must commit that advertisement before the call row.
+  const advertised = h.events.slice(0, callIndex).some(e =>
+    e.type === 'assistant/message' && e.data.message.content.some(b => b.type === 'tool-call' && b.id === 'c9'));
+  assert(advertised, 'tool/call must be preceded by its advertising assistant message');
   assert.equal(call.data.name, 'bash');
   assert.deepEqual(JSON.parse(call.data.arguments), { command: 'ls', description: 'list' });
   const result = h.events.find(e => e.type === 'tool/result');

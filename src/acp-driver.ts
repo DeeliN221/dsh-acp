@@ -790,7 +790,9 @@ class TurnSteps {
   declare estimated: number;
   declare context: AcpContextObservation | null;
   declare contextWindow: number;
-  constructor(driver: AcpAgentDriver, turn: number, selection: AcpModelSelection) { this.driver = driver; this.turn = turn; this.selection = selection; this.step = 0; this.live = null; this.hasTool = false; this.estimated = 0; this.context = null; this.contextWindow = 0; }
+  /** Tool calls advertised in the open step that have not settled yet. */
+  declare outstanding: Map<Llm.ToolCallId, number>;
+  constructor(driver: AcpAgentDriver, turn: number, selection: AcpModelSelection) { this.driver = driver; this.turn = turn; this.selection = selection; this.step = 0; this.live = null; this.hasTool = false; this.estimated = 0; this.context = null; this.contextWindow = 0; this.outstanding = new Map(); }
   open(): void {
     this.step += 1;
     this.driver.session.append('step/start', { turn: this.turn, step: this.step });
@@ -809,6 +811,7 @@ class TurnSteps {
    * @returns void
    */
   split(outcome: AcpAttemptOutcome = { kind: 'completed' }): void {
+    this.settleOutstanding();
     if (this.live === null || this.live.ended) { if (this.live === null) this.open(); return; }
     // Empty attempts settle too: a tool-only step must carry a usage sample or
     // the turn's token accounting cannot be proven.
@@ -844,6 +847,7 @@ class TurnSteps {
    * @returns void
    */
   close(outcome: AcpAttemptOutcome, usage?: AcpNormalizedUsage, contextTokens?: number): void {
+    this.settleOutstanding();
     if (this.live === null) return;
     if (!this.live.ended) {
       if (usage === undefined) this.settleShare(outcome);
@@ -883,13 +887,26 @@ class TurnSteps {
     if (seen.has(update.toolCallId)) return;
     seen.add(update.toolCallId);
     this.hasTool = true;
+    const name = nativeToolName(update);
+    const args = nativeArguments(update);
+    // The stored format only accepts a `tool/call` whose assistant message
+    // already advertised it, so the advertisement is committed first.
+    const advertised = this.driver.runtime.createAssistantMessage({
+      content: [{ type: 'tool-call', id: update.toolCallId, name, arguments: args }],
+      source: { provider: this.selection.provider, model: this.selection.model },
+    });
+    this.driver.session.append('assistant/message', { turn: this.turn, step: this.step, message: advertised, stream: [] }, { surfaceOp: 'append' });
     this.driver.session.append('tool/call', {
       turn: this.turn, step: this.step, callId: update.toolCallId,
-      name: nativeToolName(update), arguments: nativeArguments(update),
+      name, arguments: args,
     });
+    this.outstanding.set(update.toolCallId, this.step);
   }
   toolResult(update: AcpToolCallUpdate, settled: Set<Llm.ToolCallId>): void {
     if (settled.has(update.toolCallId)) return;
+    // A step that closed before the engine reported settles the call itself, so
+    // a late report is dropped rather than reopened in a later step.
+    if (!this.outstanding.delete(update.toolCallId)) return;
     settled.add(update.toolCallId);
     const message = this.driver.runtime.createToolResultMessage({
       callId: update.toolCallId,
@@ -897,6 +914,26 @@ class TurnSteps {
       isError: update.status === 'failed',
     });
     this.driver.session.append('tool/result', { turn: this.turn, step: this.step, message }, { surfaceOp: 'append' });
+  }
+  /**
+   * Settle every call the open step advertised but never resolved.
+   *
+   * A step cannot close while one of its tool rows is still open, so the driver
+   * writes the failure row the stored format requires before `step/end`.
+   *
+   * @returns void
+   */
+  private settleOutstanding(): void {
+    if (this.outstanding.size === 0) return;
+    for (const callId of [...this.outstanding.keys()]) {
+      const message = this.driver.runtime.createToolResultMessage({
+        callId,
+        content: [{ type: 'text', text: '工具调用未在本步骤内返回结果，结果未记录。' }],
+        isError: true,
+      });
+      this.driver.session.append('tool/result', { turn: this.turn, step: this.step, message }, { surfaceOp: 'append' });
+    }
+    this.outstanding.clear();
   }
 }
 
