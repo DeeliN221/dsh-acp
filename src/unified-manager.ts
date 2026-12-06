@@ -257,8 +257,23 @@ class EngineManager extends CopilotManager {
    * @param effort - DSH reasoning-effort id (max degrades to xhigh when absent)
    * @returns a snapshot carrying the confirmed config options
    */
+  /**
+   * Reopen the external session behind a recovered binding.
+   *
+   * Switching model or effort on a conversation that survived a restart must
+   * reconnect first; otherwise the RPC has no live connection to target.
+   *
+   * @param id - plugin session id.
+   * @returns void
+   */
+  async ensureLive(id: string): Promise<void> {
+    const s = this.get(id);
+    if (s.state === 'idle' && !s.dead && s.connection && s.process) return;
+    await this.resume(id);
+  }
   async setEffort(id: string, effort?: string): Promise<EngineSnapshot> {
     const s = this.get(id);
+    await this.ensureLive(id);
     if (s.state !== 'idle' || s.dead || s.loginRequired || s.switching) throw new Error('Reasoning effort switching requires a live idle authenticated session');
     const option = effortOption(s.configOptions);
     if (!option) throw new Error('This engine exposes no reasoning effort option');
@@ -271,6 +286,7 @@ class EngineManager extends CopilotManager {
   }
   async setModel(id: string, modelId: string): Promise<EngineSnapshot> {
     const s = this.get(id);
+    await this.ensureLive(id);
     if (s.state !== 'idle' || s.dead || s.loginRequired || s.switching) throw new Error('Model switching requires a live idle authenticated session');
     const visible = modelState(this.engine, s.models, s.configOptions);
     if (!visible.availableModels.some(entry => entry.modelId === modelId)) throw new Error('Model was not advertised by this engine');

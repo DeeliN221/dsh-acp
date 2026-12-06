@@ -148,3 +148,13 @@ test('the Host facade applies a reasoning tier to the engine-owned session', asy
   await assert.rejects(m.setEffort({ ...alice, id: s.id }, 'none'), /not offered/);
   await assert.rejects(m.setEffort({ ...bob, id: s.id }, 'high'), /does not belong/);
 });
+test('a recovered session accepts a model switch after reconnecting', async t => {
+  const { m, cwd, options } = await setup(t); const s = await create(m, cwd);
+  await finish(m, s, 'dynamic');
+  await m.close(); const reopened = new UnifiedManager(options); await reopened.ready; t.after(() => reopened.close());
+  assert.equal((await reopened.snapshot({ ...alice, id: s.id })).state, 'suspended');
+  // The rebuilt engine session advertises its own catalogue; pick one it lists.
+  const switched = await reopened.setModel({ ...alice, id: s.id, modelId: 'claude-next' });
+  assert.equal(switched.modelId, 'claude-next');
+  assert.equal((await reopened.snapshot({ ...alice, id: s.id })).state, 'idle');
+});
