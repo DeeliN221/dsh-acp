@@ -784,6 +784,8 @@ test('seeded instructions and skill catalog reach a fresh engine once; delivered
   h.events.push({ type: 'user/message', data: contextMessage('AGENTS: current baseline', { kind: 'agent-instructions', form: 'instructions', baseline: true, changes: [] }) });
   h.events.push({ type: 'user/message', data: contextMessage('AGENTS: later edit', { kind: 'agent-instructions', form: 'instructions', changes: [] }) });
   h.events.push({ type: 'user/message', data: contextMessage('SKILLS: inherited catalog', { kind: 'skill-catalog', form: 'catalog', entries: [] }) });
+  const inherited = h.events.length;
+  Object.assign(h.session, { ownEvents: () => h.events.slice(inherited) });
   h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
   h.driver.followup(message('first')); await checkpoint();
   const first = h.calls.find(call => call.text).text[0].text;
@@ -798,7 +800,23 @@ test('seeded instructions and skill catalog reach a fresh engine once; delivered
   assert.match(second, /SKILLS: fresh catalog/);
   h.terminal(); await h.driver.whenIdle();
   assert(h.events.some(event => event.type === 'user/message' && event.data.id === fresh.id));
-  assert.doesNotMatch(h.driver.continuationTranscript(), /SKILLS:|AGENTS:/);
+  // The transcript replays the chat only; the latest context leads it for an engine rebuilt empty.
+  const continuation = h.driver.continuationTranscript();
+  assert.match(continuation, /^【本会话的工作区指令与技能目录】[\s\S]*AGENTS: current baseline[\s\S]*SKILLS: fresh catalog[\s\S]*【会话续跑】/);
+  assert.doesNotMatch(continuation.slice(continuation.indexOf('【会话续跑】')), /SKILLS:|AGENTS:/);
+});
+test('a driver rebuilt by a Host restart does not resend inherited context', async () => {
+  const h = harness();
+  h.events.push({ type: 'user/message', data: { ...message('AGENTS: baseline'), source: { kind: 'agent-instructions', form: 'instructions', baseline: true, changes: [] } } });
+  // This Session already ran an engine turn before the restart.
+  h.events.push({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+  Object.assign(h.session, { ownEvents: () => h.events.slice(0) });
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('after restart')); await checkpoint();
+  const sent = h.calls.find(call => call.text).text;
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].text, 'after restart');
+  h.terminal(); await h.driver.whenIdle();
 });
 test('restoreInterrupted returns the interrupted claim to the durable queue', () => {
   const interrupted = message('work the crash interrupted');
