@@ -6,7 +6,7 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import { transplantEvents } from './history.ts';
 import {
   AssistantStreamAccumulator, BlockAssembler, LlmAdapter, createAssistantMessage,
-  createToolResultMessage, createUserMessage,
+  createToolResultMessage,
 } from '@deepseek-ai/dsh-llm';
 import type { LlmModelInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm';
 import { UnifiedManager } from './unified-manager.ts';
@@ -549,7 +549,19 @@ export class MainChatAcp extends Service {
     // Text and image content are accepted. `steer` is accepted too: the driver
     // cancels the active subscription turn and resends the interruption merged
     // with the instruction it interrupted, which is this engine's steering.
-    validatePromptContent(request.content as Parameters<typeof validatePromptContent>[0], { images: this.imageCapable(binding) });
+    // The web composer uploads images first and sends `{ type: 'file', receiptId }`;
+    // the core resolves receipts only after this check, so resolve them here.
+    // An unknown receipt is left for the core to reject as FILE_NOT_STAGED.
+    const uploads = this.host.get('fileUploads') as { resolve?(agent: HostAgent, receiptId: string): unknown } | undefined;
+    const content: unknown[] = [];
+    for (const part of request.content) {
+      const receiptId = (part as { type?: unknown; receiptId?: unknown } | null)?.type === 'file' ? (part as { receiptId?: unknown }).receiptId : undefined;
+      if (typeof receiptId !== 'string' || typeof uploads?.resolve !== 'function') { content.push(part); continue; }
+      const staged = uploads.resolve(agent, receiptId);
+      if (staged === undefined) return;
+      content.push(staged);
+    }
+    validatePromptContent(content as Parameters<typeof validatePromptContent>[0], { images: this.imageCapable(binding) });
   }
   /**
    * Visible history for a Session that continues this conversation elsewhere.
@@ -589,17 +601,6 @@ export class MainChatAcp extends Service {
       await this.recordFailure('select:native:continue', error);
       throw new Error(subscriptionFailure(error));
     }
-  }
-
-  /**
-   * Visible chat notice: the new upstream engine starts without the old context.
-   * A hidden model description is not enough; the user sees this row in the log.
-   */
-  appendContinuationNotice(session: HostSession): void {
-    session.append('user/message', createUserMessage({
-      content: [{ type: 'text', text: '[新执行引擎从空上下文开始：上方对话历史仅在本会话中显示，不会发送给新引擎。]' }],
-      source: { kind: 'model-selection', form: 'notice', summary: '新引擎未继承旧上下文' },
-    }), { surfaceOp: 'append' });
   }
 
   /**
@@ -709,7 +710,6 @@ export class MainChatAcp extends Service {
         setup: async (_ctx, external) => {
           this.recordPluginRecord(external.session, 'plugin:acp/session-bound', { engine, externalSessionId: binding!.acpSessionId, userId: this.identity.userId, device: this.identity.device, cwd, sourceSessionId: agent.id, recovery: 'resumable' });
           external.session.append('execution/model-confirmed', selected);
-          if (inherited.length > 0) this.appendContinuationNotice(external.session);
         },
       });
       this.handles.set(sessionId, created);

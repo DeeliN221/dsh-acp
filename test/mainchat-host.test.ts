@@ -174,10 +174,8 @@ test('cross-engine continuation seeds visible DSH history but the new upstream s
   assert.ok(h.host.bindings.has(first.sessionId));
   assert.equal(agentA.status, 'idle');
   const handleB = h.agents.get(next.sessionId); const agentB = handleB.agent;
-  // The user sees a real chat notice, not only a hidden model description.
-  const notice = handleB.events.find(event => event.type === 'user/message' && event.data.source?.form === 'notice');
-  assert.ok(notice, 'new Session shows a visible continuation notice');
-  assert.match(notice.data.content[0].text, /不会发送给新引擎/);
+  // Switching engines keeps the chat clean: no injected notice row.
+  assert.ok(!handleB.events.some(event => event.type === 'user/message'), 'no continuation notice is appended');
   // The new upstream ACP session starts with an empty context: only the new
   // message reaches the CLI, never the inherited history.
   agentB.followup({ id: 'u2', role: 'user', content: [{ type: 'text', text: 'NEW-ONLY' }], source: { kind: 'user' } });
@@ -188,7 +186,22 @@ test('cross-engine continuation seeds visible DSH history but the new upstream s
   const rows = (await readFile(`${h.cwd}/received-prompts.log`, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   const prompts = rows.filter(row => row.sessionId === bindingB.acpSessionId).map(row => row.text);
   assert.deepEqual(prompts, ['NEW-ONLY'], 'upstream context is not fabricated from the visible history');
-  assert.ok(!prompts.some(text => text.includes('新执行引擎')), 'the notice is shown, never sent upstream');
+});
+
+test('uploaded image receipts pass prompt validation; other uploads are refused', async t => {
+  const h = await setup(t); await h.host.catalog();
+  const { sessionId } = await h.select();
+  const agent = h.agents.get(sessionId).agent;
+  h.host.bindings.get(sessionId).initialize = { agentCapabilities: { promptCapabilities: { image: true } } };
+  const staged = new Map([
+    ['img', { type: 'image', attachment: { attachmentId: 'a1', mediaType: 'image/png' }, encodedBytes: 4 }],
+    ['doc', { type: 'file', attachment: { attachmentId: 'a2', mediaType: 'application/pdf' } }],
+  ]);
+  h.ctx.get = name => name === 'fileUploads' ? { resolve: (_agent, id) => staged.get(id) } : undefined;
+  h.host.validatePrompt(agent, { content: [{ type: 'text', text: '看图' }, { type: 'file', receiptId: 'img' }] });
+  assert.throws(() => h.host.validatePrompt(agent, { content: [{ type: 'file', receiptId: 'doc' }] }), /仅支持文字与图片/);
+  // An unknown receipt is the core's FILE_NOT_STAGED error, not this plugin's.
+  h.host.validatePrompt(agent, { content: [{ type: 'file', receiptId: 'missing' }] });
 });
 
 test('a reasoning tier rides on the confirmed model switch instead of replacing it', async t => {
