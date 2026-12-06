@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { UnifiedManager } from '../src/unified-manager.ts';
 import { cliEnvironment, selectOptions } from '../src/engines.ts';
-const fixture = resolve('test/unified-mock-agent.mjs');
+const fixture = resolve('test/unified-mock-agent.ts');
 const alice = { userId: 'alice', device: 'nas' }, bob = { userId: 'bob', device: 'nas' };
 async function setup(t, extra = {}) {
   const root = await mkdtemp(join(tmpdir(), 'unified-acp-'));
@@ -57,8 +57,11 @@ test('dynamic config updates feed filtered models and confirmed switch persists 
   await assert.rejects(m.setModel({ ...alice, id: s.id, modelId: 'claude-fail' }));
   assert.equal((await m.snapshot({ ...alice, id: s.id })).models.currentModelId, 'claude-dynamic');
   await m.close(); const archive = new UnifiedManager(options); await archive.ready; t.after(() => archive.close());
-  view = await archive.snapshot({ ...alice, id: s.id }); assert.equal(view.state, 'archived'); assert.equal(view.readonly, true); assert.equal(view.modelId, 'claude-dynamic');
-  await assert.rejects(archive.prompt({ ...alice, id: s.id, text: 'resume' }), /archived/);
+  view = await archive.snapshot({ ...alice, id: s.id }); assert.equal(view.state, 'suspended'); assert.equal(view.readonly, false); assert.equal(view.recovery, 'resumable'); assert.equal(view.modelId, 'claude-dynamic');
+  // A restart is not an archive: the same DSH session takes a new prompt and
+  // rebuilds the engine side (the fixture does not declare session/load).
+  const receipt = await archive.prompt({ ...alice, id: s.id, text: 'resume' }); assert.equal(receipt.resumed, 'new');
+  await archive.waitForTurn({ ...alice, id: s.id }); assert.equal((await archive.snapshot({ ...alice, id: s.id })).state, 'idle');
 });
 test('legacy set_model waits for acknowledgement and rejection leaves confirmed model intact', async t => {
   const { m, cwd } = await setup(t, { engines: { copilot: { executable: process.execPath, args: [fixture, '--legacy'] } } });
@@ -144,4 +147,14 @@ test('the Host facade applies a reasoning tier to the engine-owned session', asy
   assert.equal((await m.setEffort({ ...alice, id: s.id }, 'minimal')).configOptions.find(o => o.category === 'thought_level').currentValue, 'low', 'minimal degrades to the offered low');
   await assert.rejects(m.setEffort({ ...alice, id: s.id }, 'none'), /not offered/);
   await assert.rejects(m.setEffort({ ...bob, id: s.id }, 'high'), /does not belong/);
+});
+test('a recovered session accepts a model switch after reconnecting', async t => {
+  const { m, cwd, options } = await setup(t); const s = await create(m, cwd);
+  await finish(m, s, 'dynamic');
+  await m.close(); const reopened = new UnifiedManager(options); await reopened.ready; t.after(() => reopened.close());
+  assert.equal((await reopened.snapshot({ ...alice, id: s.id })).state, 'suspended');
+  // The rebuilt engine session advertises its own catalogue; pick one it lists.
+  const switched = await reopened.setModel({ ...alice, id: s.id, modelId: 'claude-next' });
+  assert.equal(switched.modelId, 'claude-next');
+  assert.equal((await reopened.snapshot({ ...alice, id: s.id })).state, 'idle');
 });

@@ -9,31 +9,44 @@ import {dirname,join,resolve} from 'node:path';
 // Real Host + real stdio manager/driver. Only the Cordis/core owning shell is
 // a fixture here; the maintained-core driver test separately checks that shell.
 registerHooks({resolve(specifier,context,next){
- if(['@deepseek-ai/cordis','@deepseek-ai/dsh-session','@deepseek-ai/dsh-agent','@deepseek-ai/dsh-scope','@deepseek-ai/dsh-llm'].includes(specifier))return {url:new URL('./mainchat-core-stub.mjs',import.meta.url).href,shortCircuit:true};
+ if(['@deepseek-ai/cordis','@deepseek-ai/dsh-session','@deepseek-ai/dsh-agent','@deepseek-ai/dsh-scope','@deepseek-ai/dsh-llm'].includes(specifier))return {url:new URL('./mainchat-core-stub.ts',import.meta.url).href,shortCircuit:true};
  return next(specifier,context);
 }});
 const {MainChatAcp}=await import('../src/mainchat-host.ts');
-const {Service}=await import('./mainchat-core-stub.mjs');
+const {Service}=await import('./mainchat-core-stub.ts');
+// The fixture owns only the Host services this plugin calls; the rest of the Cordis
+// Context and of a real HostAgent never runs in these cases. Both aliases derive
+// from the source's own signatures, so the doubles cannot drift from them.
+type HostContext=ConstructorParameters<typeof MainChatAcp>[0];
+type HostAgentDouble=Parameters<InstanceType<typeof MainChatAcp>['selectModel']>[0];
+/** The seed path reads `session.snapshotEvents`; the fixture Session records raw events. */
+interface FixtureEvent{type:string;data:unknown}
+interface FixtureSession{header:{cwd:string};snapshotEvents?():readonly FixtureEvent[]}
+/** The Agent fields the Host reads before an ACP-backed Session exists. */
+interface FixtureAgent{id:string;status:string;session:FixtureSession}
 async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=false,refuseXhigh=false,discoveryIdleMs=undefined,catalogTtlMs=undefined,closeDiscoveryAfterRead=undefined}={}){
  const root=await mkdtemp(join(tmpdir(),'acp-host-lifecycle-')),home=join(root,'home'),cwd=join(root,'cwd');await mkdir(home);await mkdir(cwd);
- const callbacks=new Map(),effects=[],agents=new Map(),createdInputs=[];let provider,refreshes=0;
+ const callbacks=new Map(),effects=[],agents=new Map(),createdInputs=[],archivedIds=[];let provider,refreshes=0;
  const workspace={sessionIds:['native'],async attachSession(id){if(attachFails)throw Error('attach failed');this.sessionIds.push(id);}};
  const ctx={logger:{error(){}},effect(fn){effects.push(fn());},on(name,fn){callbacks.set(name,fn);return()=>callbacks.delete(name);},emit(name){if(name==='external-agents/catalog-updated'){refreshes++;if(refreshes<5)queueMicrotask(()=>host.catalog());}},
- sessionProjections:{async register(){return {stateOf:()=>({approval:null,sandbox:null})};}},llm:{register(){return ()=>{};}},workspaceRegistry:{list:()=>[workspace]},agents:{executionOf:()=> 'acp',get:id=>agents.get(id)?.agent,registerDriver(_name,p){provider=p;return()=>{};},async create(input){
+ sessionProjections:{async register(){return {stateOf:()=>({approval:null,sandbox:null})};}},llm:{register(){return ()=>{};}},workspaceRegistry:{list:()=>[workspace],archivedSessionIds:archivedIds},agents:{executionOf:()=> 'acp',get:id=>agents.get(id)?.agent,registerDriver(_name,p){provider=p;return()=>{};},async create(input){
   createdInputs.push(input);
   const inboxState={'next-turn':[],'next-step':[]};
   const session={header:input.meta,events:[],append(type,data){const event={type,data,seq:session.events.length+1,time:Date.now()};session.events.push(event);if(type==='agent/inbox/spliced')inboxState[data.target]=inboxState[data.target].toSpliced(data.start,data.removedCount??0,...structuredClone(data.inserted));return event;}};
   const driver=provider.create({ctx,runtime:{createScope:()=>({ctx,dispose:async()=>{}}),agentEvents:()=>({emit(){}})},id:input.sessionId,options:input.agentOptions,session,projections:{inbox:()=>inboxState,modelSelection:()=>({})},lastTurn:0});
   let disposal;const handle={agent:driver,events:session.events,dispose(){return disposal??=(async()=>{driver.cancel({kind:'disposed'});await driver.whenIdle();await driver.scope.dispose();agents.delete(input.sessionId);})();}};
   agents.set(input.sessionId,handle);await input.setup?.(ctx,driver);return handle;
- }}};
- const fixture=resolve('test/unified-mock-agent.mjs');
+ }}} as unknown as HostContext;
+ const fixture=resolve('test/unified-mock-agent.ts');
  const engine=agy=>({home,executable:missing?join(root,'missing'):process.execPath,args:[fixture,...(agy?['--agy']:[]),...(auth?['--unauthenticated']:[]),...(noEffort?['--no-effort']:[]),...(refuseXhigh?['--refuse-xhigh']:[])]});
  const host=new MainChatAcp(ctx,{ownerIdentity:{userId:'alice',device:'work'},homeForIdentity:()=>home,workspaceRoot:join(root,'work'),stateDir:join(root,'state'),...(discoveryIdleMs===undefined?{}:{discoveryIdleMs}),...(catalogTtlMs===undefined?{}:{catalogTtlMs}),...(closeDiscoveryAfterRead===undefined?{}:{closeDiscoveryAfterRead}),engines:{agy:engine(true),copilot:engine(false)}});
  await host[Service.init]();
  t.after(async()=>{for(const dispose of effects.reverse())await dispose?.();await host.manager.close();});
- const native={id:'native',status:'idle',session:{header:{cwd}}};
- return {host,ctx,agents,native,cwd,createdInputs,callbacks,get refreshes(){return refreshes},select:()=>host.selectModel(native,{provider:'acp:copilot',model:'claude-live'})};
+ const native:FixtureAgent={id:'native',status:'idle',session:{header:{cwd}}};
+ // The workspace registry is authoritative for archival: record before the
+ // archive event so binding release sees it, exactly like a real Host.
+ const archive=async id=>{archivedIds.push(id);return callbacks.get('workspace/session-archived')({sessionId:id});};
+ return {host,ctx,agents,native,cwd,createdInputs,callbacks,archive,get refreshes(){return refreshes},select:()=>host.selectModel(native as HostAgentDouble,{provider:'acp:copilot',model:'claude-live'})};
 }
 test('archive and owner dispose release exact CLI slots while discovery retains its budget',async t=>{
  const h=await setup(t);await h.host.catalog();const probe=h.host.probes.get('copilot');assert(probe);
@@ -41,9 +54,11 @@ test('archive and owner dispose release exact CLI slots while discovery retains 
  await assert.rejects(h.select(),/对话过多/);assert.equal(h.host.handles.size,7);
  const untouched=h.host.bindings.get(ids[1]);
  await h.callbacks.get('workspace/session-archived')({sessionId:'foreign'});assert.equal(h.host.handles.size,7);
- await h.callbacks.get('workspace/session-archived')({sessionId:ids[0]});assert(!h.host.bindings.has(ids[0]));assert(!h.host.handles.has(ids[0]));
+ await h.archive(ids[0]);assert(!h.host.bindings.has(ids[0]));assert(!h.host.handles.has(ids[0]));
  assert.equal(h.host.bindings.get(ids[1]),untouched);assert.equal((await h.host.manager.snapshot({...h.host.identity,id:probe.id})).state,'idle');
- for(let i=0;i<10;i++){const {sessionId}=await h.select();await h.agents.get(sessionId).dispose();assert(!h.host.handles.has(sessionId));assert(!h.host.bindings.has(sessionId));}
+ // A disposed handle is not an archived conversation: the durable mapping stays,
+ // so reopening the same Session resumes it instead of turning read-only.
+ for(let i=0;i<10;i++){const {sessionId}=await h.select();await h.agents.get(sessionId).dispose();assert(!h.host.handles.has(sessionId));assert(h.host.bindings.has(sessionId));}
  assert.equal(h.host.handles.size,6);assert.equal(h.refreshes,0);
 });
 test('failed post-publication creation closes its CLI and drops Host handles',async t=>{
@@ -184,12 +199,13 @@ test('a reasoning tier rides on the confirmed model switch instead of replacing 
   assert.deepEqual(result.selected, { execution: 'acp', provider: 'acp:copilot', model: 'claude-next', displayName: result.selected.displayName, reasoningEffort: 'xhigh' });
   const binding = h.host.bindings.get(sessionId);
   assert.equal(binding.modelId, 'claude-next');
-  assert.equal(binding.reasoningEffort, undefined, 'the durable binding stays model-only');
+  // The durable binding is model-only: a tier is confirmed per turn, never stored here.
+  assert.equal((binding as { reasoningEffort?: string }).reasoningEffort, undefined, 'the durable binding stays model-only');
   const confirmed = h.agents.get(sessionId).events.filter(event => event.type === 'execution/model-confirmed').at(-1);
   assert.equal(confirmed.data.reasoningEffort, 'xhigh');
 });
 
-for (const [scenario, options] of [['no tier option', { noEffort: true }], ['refusing engine', { refuseXhigh: true }]]) {
+for (const [scenario, options] of [['no tier option', { noEffort: true }], ['refusing engine', { refuseXhigh: true }]] as const) {
   test('an unapplied reasoning tier never fails the model switch: ' + scenario, async t => {
     const h = await setup(t, options); await h.host.catalog();
     const { sessionId } = await h.select();
@@ -219,7 +235,7 @@ test('a foreign plugin-record copy cannot fail the cross-engine model switch', a
   const h = await setup(t); await h.host.catalog();
   // Exactly what the live deployment produced: the plugin resolved a stale core
   // copy, so appendPluginRecord rejected the Host's own Session instance.
-  const stub = await import('./mainchat-core-stub.mjs');
+  const stub = await import('./mainchat-core-stub.ts');
   stub.failPluginRecords(new TypeError('Receiver must be an instance of class Session'));
   try {
     const { sessionId } = await h.select();

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "订阅合规接入",
+    "description": "把 Copilot / AGY 等 coding agent CLI 以 ACP 接入 DSH 主聊天；CLI 保留自己的登录与模型，DSH 不代理令牌、不调用模型 API。"
+  }
+}

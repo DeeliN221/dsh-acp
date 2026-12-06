@@ -1,0 +1,2 @@
+# 统一行尾：仓库内文本均以 LF 存储
+* text=auto eol=lf

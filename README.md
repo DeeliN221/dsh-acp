@@ -60,23 +60,24 @@ peer 范围是 `>=0.2.3 <0.3.0`。若部署核心是预发布版（例如 `0.2.3
 ## 行为与限制
 
 - **模型**：同一引擎内切换模型等待 ACP 确认；跨引擎切换新建 DSH 会话，只迁移用户可见历史，隐藏上下文不迁移。
-- **输入**：支持文本；仅在绑定引擎的 ACP `initialize` 声明 `promptCapabilities.image` 时支持图片；不支持文件输入与 DSH 上下文自动注入。
+- **输入**：支持文本；仅在绑定引擎的 ACP `initialize` 声明 `promptCapabilities.image` 时支持图片；不支持文件输入。DSH 侧上下文（`Agent.inject` 排队的内容、`agent/pre-step` 上记忆召回等中间件返回的消息）在**下一轮 prompt 前置合并**注入，不打断回合；合并条数与字符数写 `plugin:acp/diagnostic`（`kind: "prompt-context"`）留痕。
 - **插话**：不是回合内 steering——取消当前回合后把插话与原指令合并重发一次（已产生工具副作用时只重发插话）；重发前按下停止则不再发送。
 - **审批**：每次请求一次性审批，无永久允许；绑定 owner/设备、会话、回合与 request，取消、终结或过期即失效；审批等待 30 分钟，取消宽限 30 秒。
-- **会话**：浏览器刷新重连现有 Host 进程、不重发 prompt；归档释放 CLI 进程并保留只读历史；Host 重启后旧外部会话为只读归档，需新建会话继续；ACP 宣称的 resume 能力不等于重启续跑。
+- **会话**：浏览器刷新重连现有 Host 进程、不重发 prompt；归档释放 CLI 进程并保留只读历史。
+- **断联/重启续跑**：Host 重启、CLI 进程退出或连接断开后，同一个 DSH 会话仍可继续发消息（`readonly` 只表示工作区归档）。下一轮 prompt 自动重建外部进程：引擎在 `initialize` 声明 `loadSession` 时先 `session/load` 复用引擎侧会话（`session_resumed.via="load"`，`acpSessionId` 不变）；引擎不支持或该上游会话已失活时新建引擎会话，并把本会话可见历史（user/assistant 文本，按长度截断）作为续跑前导注入（`resume_failed` → `session_resumed.via="new"` → `history_injected`）。首次注入后不再重复，`plugin:acp/diagnostic` 记录 `session-resumed`。
 - **失败**：可分类失败给出一手文案，兜底附 120 字内已脱敏的首因；每次失败向 `<stateDir>/diagnostics.jsonl` 追加 `{"at","stage","cause","code"}`，凭据与绝对路径会被脱敏。认证类失败仅在尚无可见输出、无工具调用且无权限请求时重试一次。
 - **边界**：工作目录与逐次审批不是 OS 沙箱；只有 owner 浏览器可执行外部 Agent，远端主体会被维护核心拒绝；CLI stderr 不持久化。
 
 ## 源码与构建
 
-- 源码是 TypeScript（`src/*.ts`），只有浏览器入口 `src/mainchat-client.js` 保持 JS；运行时不需要预编译——`node` 直接跑 `.ts`（Node 24 类型擦除），测试也直接跑源码。
-- `npm run typecheck`：`tsc --noEmit`（strict）。
+- 源码、测试与脚本都是 TypeScript（`src/*.ts`、`test/**/*.ts`、`scripts/*.ts`），只有浏览器入口 `src/mainchat-client.js` 保持 JS（浏览器不能执行 TS）；运行时不需要预编译——`node` 直接跑 `.ts`（Node 24 类型擦除），测试也直接跑源码。
+- `npm run typecheck`：`tsc --noEmit` 两个工程——`src` 用 strict（`tsconfig.json`），`test`/`scripts` 用宽松档（`tsconfig.test.json`，逐步收紧）。
 - `npm run build`：esbuild 把入口打成 `dist/mainchat-host.js`（peer 外置），供 `npm pack` / 私有 registry；`dist/` 不入库。
 
 ## 验证
 
-- `npm test`：协议与策略单测（120 例）；stdio fixture 是合成协议回归，不代表官方模型生成。
-- `npm run test:integration`：原生驱动、事件与历史一致性检查；脚本直接 import 核心 peer（`@deepseek-ai/dsh-*`），只能在提供这些 peer 的核心环境里运行，单独 clone 本仓库时只有 `npm test` 可独立执行。
+- `npm test`：协议、策略与续跑/注入单测（126 例）；stdio fixture 是合成协议回归（`--load-session` 覆盖引擎侧复用路径），不代表官方模型生成。
+- `npm run test:integration`：原生驱动、事件与历史一致性检查；所需核心 peer（`@deepseek-ai/dsh-*`）已列入 devDependencies，clone 后 `npm install` 即可运行。
 - 真实验收（官方 CLI 生成、截图、逐设备报告）不在仓库内，由部署方执行。
 
 ## 发布打包

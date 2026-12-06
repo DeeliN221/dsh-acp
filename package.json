@@ -1,17 +1,19 @@
 {
   "name": "dsh-acp",
-  "version": "0.4.0",
+  "version": "0.4.4",
   "type": "module",
   "license": "MIT",
   "main": "./dist/mainchat-host.js",
   "exports": {
-    ".\"": "./dist/mainchat-host.js",
+    ".": "./dist/mainchat-host.js",
     "./client": "./src/mainchat-client.js",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
     "dist",
     "src",
+    "locale/*.json",
     "cordis.patch.yml",
     "README.md",
     "examples",
@@ -19,12 +21,12 @@
     "IMPLEMENTATION.md"
   ],
   "scripts": {
-    "test": "node --test test/*.test.mjs",
-    "test:integration": "node test/integration/driver-native.mjs && node test/integration/validate-events.mjs && node test/integration/validate-history.mjs",
-    "release:package": "node scripts/release-package.mjs",
-    "release:dsh": "node scripts/release-dsh.mjs",
-    "typecheck": "tsc -p tsconfig.json",
-    "build": "node scripts/build.mjs",
+    "test": "node --test test/*.test.ts",
+    "test:integration": "node test/integration/driver-native.ts && node test/integration/validate-events.ts && node test/integration/validate-history.ts",
+    "release:package": "node scripts/release-package.ts",
+    "release:dsh": "node scripts/release-dsh.ts",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
+    "build": "node scripts/build.ts",
     "prepack": "npm run build"
   },
   "dependencies": {

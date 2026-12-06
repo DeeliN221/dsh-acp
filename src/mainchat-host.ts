@@ -115,7 +115,7 @@ interface SessionProjections {
 
 interface WorkspaceEntry { sessionIds: string[]; attachSession(id: string): Promise<void> }
 
-interface WorkspaceRegistry { list(): WorkspaceEntry[] }
+interface WorkspaceRegistry { list(): WorkspaceEntry[]; readonly archivedSessionIds?: readonly string[] }
 
 interface LlmService {
   registerAdapter(providers: readonly string[], adapter: LlmAdapter): unknown;
@@ -247,7 +247,7 @@ export class AcpModelMetadata extends LlmAdapter {
       inputModalities: ['text', 'image'],
       ...(contextWindow > 0 ? { context: { contextWindow } } : {}),
       ...(efforts.length > 0 ? { reasoning: { efforts: efforts.map((id) => ({ id, name: id })) } } : {}),
-    } as LlmResolvedModelInfo;
+    } as unknown as LlmResolvedModelInfo;
   }
   async *stream(): AsyncGenerator<StreamChunk> {
     throw new Error('订阅模型通过外部 CLI 执行，请从订阅模型的对话继续。');
@@ -263,6 +263,8 @@ export class MainChatAcp extends Service {
   declare modelPolicy: { source: string; engines: string[] };
   declare listeners: Map<string, Set<(event: HostEvent) => void>>;
   declare bindings: Map<string, HostBinding>;
+  /** Sessions whose handle is being released right now: their terminal events are cleanup, not failures. */
+  declare releasing: Set<string>;
   declare handles: Map<string, CreatedAgent>;
   declare probes: Map<EngineName, SessionView>;
   declare catalogWork: Promise<CatalogResult> | null;
@@ -289,7 +291,7 @@ export class MainChatAcp extends Service {
     // Visibility policy lives in the profile config (never in this package), so a
     // new build of the plugin cannot silently reset it.
     this.modelPolicy = resolveModelPolicy(config, { log: (message) => this.host.logger.error(message) });
-    this.listeners = new Map(); this.bindings = new Map(); this.handles = new Map(); this.probes = new Map(); this.catalogWork = null;
+    this.listeners = new Map(); this.bindings = new Map(); this.releasing = new Set(); this.handles = new Map(); this.probes = new Map(); this.catalogWork = null;
     // 模型目录缓存：轮询只读缓存，只有缓存过期（或显式刷新）才重读 ACP 探测。
     this.catalogTtlMs = Number(config?.catalogTtlMs ?? 0);
     this.closeDiscoveryAfterRead = Boolean(config?.closeDiscoveryAfterRead ?? false);
@@ -339,7 +341,10 @@ export class MainChatAcp extends Service {
       },
     });
     await this.manager.ready;
-    // Only in-process handles are writable. Persisted ACP mappings remain read-only after restart.
+    // Persisted engine sessions are resumable, not read-only: re-attach the Host
+    // handles before any driver is built, so a conversation that survived a
+    // restart can still be prompted (and `session/load`ed) on the same Session.
+    await this.restoreBindings();
     const provider = createAcpDriverProvider({
       manager: this.manager,
       lookupBinding: (id: string) => this.bindings.get(id),
@@ -386,18 +391,43 @@ export class MainChatAcp extends Service {
       }
     });
   }
+  /**
+   * Re-attach Host handles to every persisted engine binding.
+   *
+   * Archiving is the one explicit end of a conversation: those sessions stay
+   * out of the map and therefore stay read-only in the UI. Everything else gets
+   * its handle back, because the engine session can be reopened.
+   */
+  async restoreBindings(): Promise<void> {
+    const archived = new Set(this.host.workspaceRegistry?.archivedSessionIds ?? []);
+    let handles;
+    try { handles = await this.manager.durableHandles({ userId: this.identity.userId, device: this.identity.device }); }
+    catch (error) { await this.recordFailure('restore-bindings', error); return; }
+    for (const handle of handles) {
+      if (!handle || typeof handle.dshSessionId !== 'string' || !handle.dshSessionId) continue;
+      if (archived.has(handle.dshSessionId)) continue;
+      this.bindings.set(handle.dshSessionId, { ...handle } as unknown as HostBinding);
+    }
+  }
   async releaseBinding(binding: Binding): Promise<void> {
     if (this.bindings.get(binding.dshSessionId)?.id !== binding.id) return;
-    this.bindings.delete(binding.dshSessionId);
-    this.handles.delete(binding.dshSessionId);
-    this.listeners.delete(binding.dshSessionId);
-    await this.manager.closeSession({ ...this.identity, id: binding.id });
+    this.releasing.add(binding.dshSessionId);
+    try {
+      // Dispose every live handle, but only archiving drops the durable mapping:
+      // a host restart or any other disposal must not turn the session read-only.
+      this.handles.delete(binding.dshSessionId);
+      this.listeners.delete(binding.dshSessionId);
+      if (new Set(this.host.workspaceRegistry?.archivedSessionIds ?? []).has(binding.dshSessionId)) this.bindings.delete(binding.dshSessionId);
+      await this.manager.closeSession({ ...this.identity, id: binding.id });
+    } finally { this.releasing.delete(binding.dshSessionId); }
   }
   async configurationChanged(event: HostEvent): Promise<void> {
     const binding = this.bindings.get(event.dshSessionId ?? '');
     // Discovery failures/close must not invalidate their own catalog request.
     // Explicit catalog refresh remains the retry path after official login.
-    if (!binding) return;
+    // A binding being released is disposing its CLI on purpose; its terminal
+    // events are cleanup, not an engine failure.
+    if (!binding || this.releasing.has(binding.dshSessionId)) return;
     {
       const snapshot = await this.manager.snapshot({ ...this.identity, id: binding.id });
       if (this.bindings.get(event.dshSessionId ?? '') !== binding) return;
@@ -410,8 +440,11 @@ export class MainChatAcp extends Service {
       }
     }
     if (['turn_error', 'disconnected'].includes(event.type)) {
+      // Only the probe's own failure invalidates the catalogue. Any other
+      // conversation dying says nothing about the engine's advertised models,
+      // and dropping the probe would spend an extra CLI just to list them again.
       const probe = this.probes.get(event.engine as EngineName);
-      if (probe) { this.probes.delete(event.engine as EngineName); await this.manager.closeSession({ ...this.identity, id: probe.id }); }
+      if (probe && probe.id === binding.id) { this.probes.delete(event.engine as EngineName); await this.manager.closeSession({ ...this.identity, id: probe.id }); }
     }
     this.host.emit('external-agents/catalog-updated');
   }
@@ -674,7 +707,7 @@ export class MainChatAcp extends Service {
         seed: inherited.seed,
         agentOptions: { execution: 'acp', provider: request.provider, model: binding.modelId },
         setup: async (_ctx, external) => {
-          this.recordPluginRecord(external.session, 'plugin:acp/session-bound', { engine, externalSessionId: binding!.acpSessionId, userId: this.identity.userId, device: this.identity.device, cwd, sourceSessionId: agent.id, recovery: 'readonly_archive' });
+          this.recordPluginRecord(external.session, 'plugin:acp/session-bound', { engine, externalSessionId: binding!.acpSessionId, userId: this.identity.userId, device: this.identity.device, cwd, sourceSessionId: agent.id, recovery: 'resumable' });
           external.session.append('execution/model-confirmed', selected);
           if (inherited.length > 0) this.appendContinuationNotice(external.session);
         },
