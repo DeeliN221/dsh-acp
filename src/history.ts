@@ -35,11 +35,44 @@ function isEngineBound(type: string): boolean {
  * @returns seed prefix and its length.
  */
 export function transplantEvents(events: readonly SessionEvent[] = []): { events: SessionEvent[]; inherited: number } {
-  const kept: SessionEvent[] = [];
+  let kept: SessionEvent[] = [];
   for (const event of events) {
     if (!event || typeof event.type !== 'string' || isEngineBound(event.type)) continue;
-    // Renumbering re-brands the seq; the copied event keeps its recorded payload.
-    kept.push({ ...event, seq: kept.length } as SessionEvent);
+    kept.push(event);
   }
-  return { events: kept, inherited: kept.length };
+  // Surface metadata names absolute seqs, and dropping engine-bound records
+  // shifts them: rewrite every reference to the copied position, and drop an
+  // event whose surface target did not travel instead of leaving it dangling
+  // (`sourceEventSeqs must reference earlier events`).
+  for (;;) {
+    const position = new Map<number, number>();
+    kept.forEach((event, index) => position.set(event.seq, index));
+    const next: SessionEvent[] = [];
+    let dropped = false;
+    for (const event of kept) {
+      const record = event as { surfaceOp?: unknown; sourceEventSeqs?: unknown };
+      const surfaceOp = record.surfaceOp;
+      const sources = Array.isArray(record.sourceEventSeqs) ? (record.sourceEventSeqs as number[]) : undefined;
+      const operation = surfaceOp !== null && typeof surfaceOp === 'object'
+        ? (surfaceOp as { startSeq?: number; endSeq?: number })
+        : undefined;
+      const refs = [
+        ...(sources ?? []),
+        ...(operation ? [operation.startSeq, operation.endSeq] : []),
+      ].filter((value): value is number => typeof value === 'number');
+      // A reference to a record this copy skipped cannot be satisfied here.
+      if (refs.some((value) => !position.has(value))) { dropped = true; continue; }
+      const mappedOp = operation
+        ? { ...operation, startSeq: position.get(operation.startSeq as number)!, endSeq: position.get(operation.endSeq as number)! }
+        : surfaceOp;
+      next.push({
+        ...event,
+        seq: next.length,
+        ...(operation ? { surfaceOp: mappedOp } : {}),
+        ...(sources ? { sourceEventSeqs: sources.map((value) => position.get(value)!) } : {}),
+      } as unknown as SessionEvent);
+    }
+    kept = next;
+    if (!dropped) return { events: kept, inherited: kept.length };
+  }
 }
