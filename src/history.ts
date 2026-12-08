@@ -7,7 +7,10 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session';
  * change), so switching between a subscription CLI and a native model is a new
  * Session. To keep the conversation visually continuous, the new Session
  * inherits the source's messages and tool rows; engine-bound bookkeeping is
- * removed because it describes the old engine, not the continuation.
+ * removed because it describes the old engine, not the continuation. A request
+ * header travels with neither its context nor the developer message announcing
+ * the tools it added: the receiving engine declares its own tools, and the
+ * announcement is rejected once its header is gone.
  */
 
 /** Engine-bound records that must not travel to a different execution engine. */
@@ -25,11 +28,78 @@ function isEngineBound(type: string): boolean {
 }
 
 /**
+ * Read the cross-event references a copied record carries.
+ *
+ * Three fields name other events: a surface replacement's range, the surface
+ * sources of a projected message, and the request header a developer message
+ * announces tools from. Each one must name a record that travels too, or the
+ * receiving build rejects the seed (`sourceEventSeqs must reference earlier
+ * events`, `headerSeq must reference an earlier request/header`).
+ *
+ * @param event - one source event.
+ * @returns the referenced seqs, whether a header is announced, and its seq.
+ */
+function crossReferences(event: SessionEvent): { refs: number[]; announcement: boolean; header?: number } {
+  const record = event as { surfaceOp?: unknown; sourceEventSeqs?: unknown; data?: unknown };
+  const sources = Array.isArray(record.sourceEventSeqs) ? (record.sourceEventSeqs as number[]) : [];
+  const operation = record.surfaceOp !== null && typeof record.surfaceOp === 'object'
+    ? (record.surfaceOp as { startSeq?: number; endSeq?: number })
+    : undefined;
+  const data = record.data;
+  // The announcement only exists in a developer message, and a tool addition
+  // requires its header: a malformed reference is unsatisfiable on arrival.
+  const announcement = event.type === 'developer/message'
+    && data !== null && typeof data === 'object' && Object.hasOwn(data as object, 'headerSeq');
+  const rawHeader = announcement ? (data as { headerSeq?: unknown }).headerSeq : undefined;
+  const header = typeof rawHeader === 'number' ? rawHeader : undefined;
+  const refs = [
+    ...sources,
+    ...(operation === undefined ? [] : [operation.startSeq, operation.endSeq]),
+    ...(header === undefined ? [] : [header]),
+  ].filter((value): value is number => typeof value === 'number');
+  return { refs, announcement, ...(header === undefined ? {} : { header }) };
+}
+
+/**
+ * Re-point one record's cross-event references at its copied positions.
+ *
+ * @param event - the source record.
+ * @param seq - its seq in the copy.
+ * @param position - source seq to copied position.
+ * @returns a copy of the record with remapped references.
+ */
+function remap(event: SessionEvent, seq: number, position: Map<number, number>): SessionEvent {
+  const record = event as { surfaceOp?: unknown; sourceEventSeqs?: unknown; data?: unknown };
+  const sources = Array.isArray(record.sourceEventSeqs) ? (record.sourceEventSeqs as number[]) : undefined;
+  const operation = record.surfaceOp !== null && typeof record.surfaceOp === 'object'
+    ? (record.surfaceOp as { startSeq?: number; endSeq?: number })
+    : undefined;
+  const { header } = crossReferences(event);
+  return {
+    ...event,
+    seq,
+    ...(operation === undefined ? {} : {
+      surfaceOp: {
+        ...operation,
+        startSeq: position.get(operation.startSeq as number)!,
+        endSeq: position.get(operation.endSeq as number)!,
+      },
+    }),
+    ...(sources === undefined ? {} : { sourceEventSeqs: sources.map((value) => position.get(value)!) }),
+    ...(header === undefined ? {} : { data: { ...(record.data as object), headerSeq: position.get(header)! } }),
+  } as unknown as SessionEvent;
+}
+
+/**
  * Copy a source log for inheritance under a new Session identity.
  *
  * Sequence numbers are renumbered contiguously from zero (the source prefix is
  * copied anyway, and fork validation requires a contiguous log). Surface
- * events are preserved in order; only engine-bound records are dropped.
+ * events are preserved in order; only engine-bound records are dropped, and so
+ * is a record whose cross-event reference names a record that did not travel.
+ * References are rewritten only once the surviving set stops changing: a pass
+ * that rewrote them while still dropping records would leave a reference
+ * pointing at a position that a later pass vacates.
  *
  * @param events - source session events in order.
  * @returns seed prefix and its length.
@@ -40,39 +110,19 @@ export function transplantEvents(events: readonly SessionEvent[] = []): { events
     if (!event || typeof event.type !== 'string' || isEngineBound(event.type)) continue;
     kept.push(event);
   }
-  // Surface metadata names absolute seqs, and dropping engine-bound records
-  // shifts them: rewrite every reference to the copied position, and drop an
-  // event whose surface target did not travel instead of leaving it dangling
-  // (`sourceEventSeqs must reference earlier events`).
   for (;;) {
     const position = new Map<number, number>();
     kept.forEach((event, index) => position.set(event.seq, index));
-    const next: SessionEvent[] = [];
-    let dropped = false;
-    for (const event of kept) {
-      const record = event as { surfaceOp?: unknown; sourceEventSeqs?: unknown };
-      const surfaceOp = record.surfaceOp;
-      const sources = Array.isArray(record.sourceEventSeqs) ? (record.sourceEventSeqs as number[]) : undefined;
-      const operation = surfaceOp !== null && typeof surfaceOp === 'object'
-        ? (surfaceOp as { startSeq?: number; endSeq?: number })
-        : undefined;
-      const refs = [
-        ...(sources ?? []),
-        ...(operation ? [operation.startSeq, operation.endSeq] : []),
-      ].filter((value): value is number => typeof value === 'number');
-      // A reference to a record this copy skipped cannot be satisfied here.
-      if (refs.some((value) => !position.has(value))) { dropped = true; continue; }
-      const mappedOp = operation
-        ? { ...operation, startSeq: position.get(operation.startSeq as number)!, endSeq: position.get(operation.endSeq as number)! }
-        : surfaceOp;
-      next.push({
-        ...event,
-        seq: next.length,
-        ...(operation ? { surfaceOp: mappedOp } : {}),
-        ...(sources ? { sourceEventSeqs: sources.map((value) => position.get(value)!) } : {}),
-      } as unknown as SessionEvent);
+    // A reference to a record this copy skipped cannot be satisfied here, and
+    // an announcement is only valid while its header travels with it.
+    const next = kept.filter((event) => {
+      const { refs, announcement, header } = crossReferences(event);
+      if (refs.some((value) => !position.has(value))) return false;
+      return !announcement || (header !== undefined && kept[position.get(header)!]?.type === 'request/header');
+    });
+    if (next.length === kept.length) {
+      return { events: next.map((event, index) => remap(event, index, position)), inherited: next.length };
     }
     kept = next;
-    if (!dropped) return { events: kept, inherited: kept.length };
   }
 }

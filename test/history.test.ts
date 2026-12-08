@@ -50,3 +50,31 @@ test('appended records keep their metadata when nothing moves', () => {
   assert.deepEqual(events.map((e) => e.seq), [0, 1]);
   assert.equal((events[1] as unknown as { surfaceOp: unknown }).surfaceOp, 'append');
 });
+
+test('a tool announcement travels with neither the header nor the message', () => {
+  // The live core rejects this pair when it arrives without the header:
+  // `invalid seed event at index N: developer/message headerSeq must reference
+  // an earlier request/header`. The announcement names tools only that header
+  // declared, so it must not travel either.
+  const source = [
+    event(0, 'turn/start'),
+    event(1, 'request/header', { data: { header: { config: { provider: 'native', model: 'm' } }, reason: 'initial' } }),
+    event(2, 'developer/message', { data: { turn: 1, step: 1, headerSeq: 1, message: { role: 'developer', content: [] } }, surfaceOp: 'append' }),
+    event(3, 'assistant/message', { surfaceOp: { startSeq: 2, endSeq: 2 } }),
+    event(4, 'assistant/message', { surfaceOp: 'append' }),
+  ];
+  const { events, inherited } = transplantEvents(source);
+  assert.deepEqual(events.map((e) => e.type), ['turn/start', 'assistant/message']);
+  assert.equal(inherited, 2, 'the replacement targeting the announcement goes too');
+  assert.deepEqual(events.map((e) => e.seq), [0, 1]);
+});
+
+test('a developer message without a header reference still travels', () => {
+  const source = [
+    event(0, 'turn/start'),
+    event(1, 'developer/message', { data: { turn: 1, step: 1, message: { role: 'developer', content: [] } }, surfaceOp: 'append' }),
+  ];
+  const { events, inherited } = transplantEvents(source);
+  assert.deepEqual(events.map((e) => e.type), ['turn/start', 'developer/message']);
+  assert.equal(inherited, 2);
+});
