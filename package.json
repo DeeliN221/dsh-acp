@@ -1,0 +1,71 @@
+{
+  "name": "dsh-acp",
+  "version": "0.4.7",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/mainchat-host.js",
+  "exports": {
+    ".": "./dist/mainchat-host.js",
+    "./client": "./src/mainchat-client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "src",
+    "locale/*.json",
+    "cordis.patch.yml",
+    "README.md",
+    "examples",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "test:integration": "node test/integration/driver-native.ts && node test/integration/validate-events.ts && node test/integration/validate-history.ts",
+    "release:package": "node scripts/release-package.ts",
+    "release:dsh": "node scripts/release-dsh.ts",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
+    "build": "node scripts/build.ts",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.8.0",
+    "zod": "^4.0.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=4.0.1 <5",
+    "@deepseek-ai/dsh-agent": ">=0.2.3-alpha.3 <0.3.0",
+    "@deepseek-ai/dsh-llm": ">=0.2.3-alpha.3 <0.3.0",
+    "@deepseek-ai/dsh-scope": ">=0.2.3-alpha.3 <0.3.0",
+    "@deepseek-ai/dsh-session": ">=0.2.3-alpha.3 <0.3.0",
+    "react": "^18.2.0"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    }
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.2.0-alpha.3",
+    "@deepseek-ai/dsh-agent": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-error": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-llm": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-scope": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-session": "0.2.3-alpha.3",
+    "@types/node": "^24.19.4",
+    "esbuild": "^0.25.12",
+    "typescript": "^5.9.3"
+  }
+}

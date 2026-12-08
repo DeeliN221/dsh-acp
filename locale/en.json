@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Subscription-safe ACP bridge",
+    "description": "Bring Copilot, AGY, and other coding-agent CLIs into DSH main chat over ACP; each CLI keeps its own login and model, and DSH neither proxies tokens nor calls model APIs."
+  }
+}

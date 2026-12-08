@@ -1,0 +1,1149 @@
+import { Service } from '@deepseek-ai/cordis';
+import type { Context } from '@deepseek-ai/cordis';
+import { appendPluginRecord } from '@deepseek-ai/dsh-session';
+import { buildForkSeed } from '@deepseek-ai/dsh-session';
+import type { SessionEvent } from '@deepseek-ai/dsh-session';
+import { transplantEvents, hasConversationHistory, extractSetupEvents, boundInheritance } from './history.ts';
+import type { BoundedInheritance } from './history.ts';
+import {
+  RELAY_INHERIT_MAX_CHARS, artifactPaths, buildHandoffDigest, handoffFileName, handoffMessages, renderHandoffTranscript,
+  transcriptEntries, writeHandoffTranscript,
+} from './handoff.ts';
+import {
+  AssistantStreamAccumulator, BlockAssembler, LlmAdapter, createAssistantMessage,
+  createToolResultMessage,
+} from '@deepseek-ai/dsh-llm';
+import type { LlmModelInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm';
+import { UnifiedManager } from './unified-manager.ts';
+import type { Binding, HostEvent, SessionView } from './unified-manager.ts';
+import { DaemonManagerClient } from './daemon-client.ts';
+import type { DaemonActiveTurn } from './daemon-protocol.ts';
+import { effortIds, setModelPolicy, parseModelPolicyFile, activeModelPolicy, allowedModel } from './engines.ts';
+import { createAcpDriverProvider } from './acp-driver.ts';
+import type { AcpDriverDependencies, AcpFileAttachmentRef } from './acp-driver.ts';
+import { validatePromptContent } from './acp-driver.ts';
+import { causeExcerpt, diagnosticMessage, subscriptionFailure } from './subscription-messages.ts';
+import { z } from 'zod';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, writeFileSync, existsSync, unlinkSync } from 'node:fs';
+import { appendFile, mkdir } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+
+/* ------------------------------------------------------------------ */
+/* Host surface (mirrored locally: these services are merged into the  */
+/* Host's cordis Context at runtime, not shipped by this package).     */
+/* ------------------------------------------------------------------ */
+
+type EngineName = 'agy' | 'copilot';
+
+interface EngineConfig {
+  executable?: string;
+  args?: string[];
+  env?: NodeJS.ProcessEnv;
+  home?: string;
+  models?: { allow?: string[]; deny?: string[] };
+  allow?: string[];
+  deny?: string[];
+}
+
+export interface AcpConfig {
+  workspaceRoot: string;
+  stateDir: string;
+  ownerIdentity?: { userId?: unknown; device?: unknown };
+  engines?: Record<string, EngineConfig>;
+  policyFile?: string;
+  catalogTtlMs?: number;
+  closeDiscoveryAfterRead?: boolean;
+  discoveryIdleMs?: number;
+  permissionTtlMs?: number;
+  cancelGraceMs?: number;
+  /** Idle timeout (ms) before suspending a used CLI session (default 10 min; 0 disables). */
+  sessionIdleMs?: number;
+  /** Idle timeout (ms) before suspending an unused blank CLI session (default 90s; 0 disables). */
+  blankSessionIdleMs?: number;
+  /** LRU-evict oldest idle CLI session when `maxSessions` is reached (default true). */
+  evictIdle?: boolean;
+  /** Grace window (ms) between SIGTERM and SIGKILL when reaping CLI process groups. */
+  killGraceMs?: number;
+  /** Brief yield (ms) after session creation so `api-session/added` flushes before RPC return. */
+  publishFlushMs?: number;
+  /** Optional Unix domain socket path of an external `dsh-acp` daemon that outlives DSH restarts. */
+  daemonSocket?: string;
+  [key: string]: unknown;
+}
+
+interface OwnerIdentity { userId: string; device: string }
+
+interface PermissionKnobs { approval: 'ask' | 'never' | null; sandbox: string | null }
+
+interface ModelSelection {
+  execution: 'acp';
+  provider: string;
+  model: string | null;
+  displayName: string | null | undefined;
+  reasoningEffort?: string;
+}
+
+interface HostSession {
+  header: { cwd?: string };
+  append(type: string, data: unknown, options?: unknown): unknown;
+  snapshotEvents?(): readonly SessionEvent[];
+}
+
+interface HostAgentModel {
+  current(): { model?: string; displayName?: string } | null;
+}
+
+interface HostAgent {
+  id: string;
+  status: string;
+  session: HostSession;
+  model: HostAgentModel;
+  runMaintenance<T>(fn: () => Promise<T>): Promise<T>;
+  /** Queue model-facing context for the next prompt without waking the agent. */
+  inject?(message: RelayMessage): void;
+  reattachTurn?(options?: { readonly turnId?: number; readonly afterSeq?: number }): Promise<boolean>;
+}
+
+/** One model-facing context message injected into a native continuation. */
+interface RelayMessage {
+  readonly id: string;
+  readonly role: 'user';
+  readonly content: ReadonlyArray<{ readonly type: 'text'; readonly text: string }>;
+  readonly source: { readonly kind: 'handoff'; readonly form: 'digest' };
+}
+
+/** A native continuation's digest message and the diagnostic row that explains the bound. */
+interface RelayNotice {
+  readonly message: RelayMessage;
+  readonly diagnostic: Readonly<Record<string, unknown>>;
+}
+
+interface CreatedAgent { session: HostSession; agent?: HostAgent; dispose(): Promise<void> }
+
+interface AgentsService {
+  registerDriver(kind: string, provider: unknown): unknown;
+  executionOf(session: HostSession): string | undefined;
+  get(sessionId: string): HostAgent | undefined;
+  create(options: {
+    sessionId: string;
+    meta: { cwd: string; parentSession?: string; isSeeded: boolean };
+    inheritedEventCount: number;
+    seed: SessionEvent[];
+    agentOptions: Record<string, unknown>;
+    setup?: (ctx: unknown, external: { session: HostSession }) => void | Promise<void>;
+  }): Promise<CreatedAgent>;
+  resume?(options: {
+    resumeSessionId: string;
+    agentOptions: Record<string, unknown>;
+  }): Promise<CreatedAgent>;
+}
+
+interface ApprovalService { request(request: unknown): Promise<unknown> }
+
+interface ProjectionSpec<S> {
+  key: string;
+  stateVersion: number;
+  stateSchema: unknown;
+  init: () => S;
+  apply: (state: S, event: { type: string; data: { policy?: unknown; mode?: unknown } }) => S;
+}
+
+interface SessionProjections {
+  register<S>(spec: ProjectionSpec<S>): Promise<{ stateOf(session: HostSession): S }>;
+}
+
+interface WorkspaceEntry { sessionIds: string[]; attachSession(id: string): Promise<void> }
+
+interface WorkspaceRegistry {
+  list(): WorkspaceEntry[];
+  readonly archivedSessionIds?: readonly string[];
+  archiveSession?(sessionId: string): Promise<void>;
+}
+
+interface LlmService {
+  registerAdapter(providers: readonly string[], adapter: LlmAdapter): unknown;
+}
+
+interface AttachmentStore {
+  readImage(attachment: { attachmentId: string }): Promise<{ data: Uint8Array; ref: { mediaType: string } }>;
+  fileHostPath?(attachment: AcpFileAttachmentRef): string | undefined;
+}
+
+interface HostContext {
+  agents: AgentsService;
+  approval: ApprovalService;
+  sessionProjections: SessionProjections;
+  workspaceRegistry: WorkspaceRegistry;
+  llm?: LlmService;
+  logger: { error(message: string): void };
+  get(name: string): unknown;
+  effect(fn: () => unknown): unknown;
+  on(event: string, cb: (...args: unknown[]) => unknown): unknown;
+  emit(event: string, ...args: unknown[]): void;
+}
+
+/** A durable binding plus the snapshot fields merged onto it at runtime. */
+interface HostBinding extends Omit<Binding, 'cwd'> {
+  cwd?: string;
+  state?: string;
+  initialize?: unknown;
+  acpSessionId?: string;
+}
+
+interface ModelEntry { id: string; name: string; description: string }
+
+interface CatalogGroup { id: string; name: string; models: ModelEntry[] }
+
+interface CatalogFailure { id: string; name: string; message: string }
+
+interface CatalogResult { groups: CatalogGroup[]; failures: CatalogFailure[] }
+
+interface CatalogCache {
+  groups: CatalogGroup[];
+  failures: CatalogFailure[];
+  fetchedAt: number;
+  capabilities?: Partial<Record<EngineName, unknown>>;
+  efforts?: Partial<Record<EngineName, string[]>>;
+}
+
+interface ImageReference { attachmentId: string }
+
+const engineFor = (provider: string): EngineName | undefined =>
+  ({ 'acp:agy': 'agy', 'acp:copilot': 'copilot' } as Record<string, EngineName | undefined>)[provider];
+const labels: Record<EngineName, string> = { agy: 'Google Antigravity', copilot: 'GitHub Copilot' };
+const providers: readonly string[] = Object.freeze(['acp:agy', 'acp:copilot']);
+
+/** Inline visibility entries: only `models`/`allow`/`deny` make an engine count. */
+function inlineModelPolicy(config: AcpConfig | undefined): Record<string, { models: { allow?: string[]; deny?: string[] } }> {
+  const engines = config?.engines;
+  if (!engines || typeof engines !== 'object') return {};
+  const out: Record<string, { models: { allow?: string[]; deny?: string[] } }> = {};
+  for (const [engine, value] of Object.entries(engines)) {
+    if (!value || typeof value !== 'object') continue;
+    if (value.models === undefined && value.allow === undefined && value.deny === undefined) continue;
+    out[engine] = { models: value.models ?? { allow: value.allow, deny: value.deny } };
+  }
+  return out;
+}
+
+/**
+ * Resolve the active visibility policy.
+ *
+ * Precedence: `policyFile` (a shared JSON file, so one edit reaches every
+ * instance) > inline `engines.<engine>.models` > the bundled baseline filter.
+ * A broken file never empties the picker: the last good policy stays active.
+ */
+export function resolveModelPolicy(
+  config: AcpConfig | undefined,
+  { log = () => {} }: { log?: (message: string) => void } = {},
+): { source: string; engines: string[] } {
+  const inline = inlineModelPolicy(config);
+  let engines: Record<string, unknown> | undefined = inline;
+  let source = Object.keys(inline).length > 0 ? 'inline' : 'baseline';
+  if (config?.policyFile) {
+    try {
+      engines = parseModelPolicyFile(readFileSync(config.policyFile, 'utf8')).engines;
+      source = `file:${config.policyFile}`;
+    } catch (error) {
+      const keep = Object.keys(activeModelPolicy()).length > 0;
+      source = keep ? `keep:${config.policyFile}` : 'inline-after-file-error';
+      engines = keep ? undefined : inline;
+      const message = String((error as Error | undefined)?.message ?? error);
+      log(`model policy file unusable (${causeExcerpt(message)}); ${keep ? 'keeping the previous policy' : 'falling back to inline lists'}`);
+    }
+  }
+  if (engines !== undefined) {
+    try { setModelPolicy(engines); }
+    catch (error) {
+      source = 'invalid';
+      const message = String((error as Error | undefined)?.message ?? error);
+      log(`model policy rejected (${causeExcerpt(message)}); keeping the previous policy`);
+    }
+  }
+  return { source, engines: Object.keys(activeModelPolicy()) };
+}
+
+/**
+ * Exact-model metadata for subscription routes, without an LLM adapter.
+ *
+ * The Host's image admission asks `ctx.llm.resolveModelInfo(provider, model)`
+ * for the route's declared modalities, and that call throws for a provider with
+ * no registered adapter. These routes advertise no models — so the native model
+ * catalog is unchanged — and only answer metadata for a subscription Session
+ * that already owns its own execution. No request is ever generated here.
+ */
+export class AcpModelMetadata extends LlmAdapter {
+  readonly windows: Map<string, number>;
+  readonly efforts: Map<string, string[]>;
+  constructor(windows: Map<string, number>, efforts: Map<string, string[]> = new Map()) {
+    super();
+    this.windows = windows;
+    this.efforts = efforts;
+  }
+  providerInfo(provider: string): { id: string; name: string } {
+    const engine = engineFor(provider);
+    return { id: provider, name: engine === undefined ? provider : labels[engine] };
+  }
+  async listModels(): Promise<readonly LlmModelInfo[]> { return []; }
+  async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    const engine = engineFor(provider);
+    const contextWindow = (engine === undefined ? undefined : this.windows.get(engine)) ?? 0;
+    // Effort tiers are whatever the engine advertised on its last probe, so the
+    // picker offers exactly the levels this subscription can switch between.
+    const efforts = (engine === undefined ? undefined : this.efforts.get(engine)) ?? [];
+    return {
+      provider,
+      id: model,
+      name: model,
+      inputModalities: ['text', 'image'],
+      ...(contextWindow > 0 ? { context: { contextWindow } } : {}),
+      ...(efforts.length > 0 ? { reasoning: { efforts: efforts.map((id) => ({ id, name: id })) } } : {}),
+    } as unknown as LlmResolvedModelInfo;
+  }
+  async *stream(): AsyncGenerator<StreamChunk> {
+    throw new Error('订阅模型通过外部 CLI 执行，请从订阅模型的对话继续。');
+  }
+}
+
+/** Installed as a Host service, with no independent chat panel or LLM adapter. */
+export class MainChatAcp extends Service {
+  static inject = ['agents', 'sessionProjections', 'sessionPersistence', 'workspaceRegistry', 'approval', 'llm'];
+
+  declare identity: Readonly<OwnerIdentity>;
+  declare config: AcpConfig;
+  declare modelPolicy: { source: string; engines: string[] };
+  declare listeners: Map<string, Set<(event: HostEvent) => void>>;
+  declare bindings: Map<string, HostBinding>;
+  /** Sessions whose handle is being released right now: their terminal events are cleanup, not failures. */
+  declare releasing: Set<string>;
+  declare handles: Map<string, CreatedAgent>;
+  declare probes: Map<EngineName, SessionView>;
+  declare catalogWork: Promise<CatalogResult> | null;
+  declare catalogTtlMs: number;
+  declare closeDiscoveryAfterRead: boolean;
+  declare catalogCacheFile: string | null;
+  declare catalogRefreshFile: string | null;
+  declare catalogCache: CatalogCache | null;
+  declare discoveryTimers: Map<EngineName, NodeJS.Timeout>;
+  declare discoveryIdleMs: number;
+  declare pluginRecordFailure: Error | null;
+  declare windows: Map<EngineName, number>;
+  declare efforts: Map<EngineName, string[]>;
+  declare engineCapabilities: Map<EngineName, unknown>;
+  declare warmups: Map<string, Promise<void>>;
+  declare publishFlushMs: number;
+  declare permissionState: { stateOf(session: HostSession): PermissionKnobs };
+  declare manager: UnifiedManager & Partial<Pick<DaemonManagerClient, 'persistentDaemon' | 'activeTurns' | 'replayTurn' | 'ackTurn' | 'reloadPolicy'>>;
+  declare reattaching: Set<string>;
+
+  private get host(): HostContext { return this.ctx as unknown as HostContext; }
+
+  constructor(ctx: Context, config: AcpConfig) {
+    super(ctx, 'externalAgents');
+    if (!config?.ownerIdentity?.userId || !config.ownerIdentity.device) throw new Error('Explicit ownerIdentity required');
+    this.identity = Object.freeze({ userId: String(config.ownerIdentity.userId), device: String(config.ownerIdentity.device) });
+    this.config = config;
+    // Visibility policy lives in the profile config (never in this package), so a
+    // new build of the plugin cannot silently reset it.
+    this.modelPolicy = resolveModelPolicy(config, { log: (message) => this.host.logger.error(message) });
+    this.listeners = new Map(); this.bindings = new Map(); this.releasing = new Set(); this.handles = new Map(); this.probes = new Map(); this.catalogWork = null;
+    this.warmups = new Map();
+    this.reattaching = new Set();
+    // 模型目录缓存：轮询只读缓存，只有缓存过期（或显式刷新）才重读 ACP 探测。
+    this.catalogTtlMs = Number(config?.catalogTtlMs ?? 0);
+    this.closeDiscoveryAfterRead = Boolean(config?.closeDiscoveryAfterRead ?? false);
+    this.catalogCacheFile = config?.stateDir ? join(config.stateDir, 'catalog.json') : null;
+    this.catalogRefreshFile = config?.stateDir ? join(config.stateDir, 'catalog-refresh') : null;
+    this.catalogCache = this.loadCatalogCache();
+    this.discoveryTimers = new Map(); this.discoveryIdleMs = Number(config?.discoveryIdleMs ?? 0);
+    this.publishFlushMs = Math.max(0, Number(config?.publishFlushMs ?? 30));
+    // First cross-copy plugin-record failure, reported once instead of per record.
+    this.pluginRecordFailure = null;
+    // Engine-reported context capacity, per engine, learned from `usage_update.size`.
+    this.windows = new Map();
+    // Reasoning-effort tiers each engine advertised on its last probe.
+    this.efforts = new Map();
+    // Negotiated initialize capabilities cached per engine so deferred bindings know image support immediately.
+    this.engineCapabilities = new Map();
+    if (this.catalogCache?.capabilities) {
+      for (const [engine, caps] of Object.entries(this.catalogCache.capabilities)) {
+        if (caps !== undefined) this.engineCapabilities.set(engine as EngineName, caps);
+      }
+    }
+    if (this.catalogCache?.efforts) {
+      for (const [engine, tiers] of Object.entries(this.catalogCache.efforts)) {
+        if (Array.isArray(tiers) && tiers.length > 0) this.efforts.set(engine as EngineName, tiers);
+      }
+    }
+    const onEvent = (event: HostEvent) => {
+      // ACP reports the live context capacity instead of a model request header;
+      // remember it for exact-model metadata as soon as the engine advertises it.
+      if (event.type === 'session_update' && event.data.sessionUpdate === 'usage_update') {
+        const size = Number(event.data.size);
+        if (Number.isFinite(size) && size > 0 && event.engine) this.windows.set(event.engine as EngineName, Math.round(size));
+      }
+      if (event.type === 'initialized' && event.engine) {
+        this.engineCapabilities.set(event.engine as EngineName, event.data);
+        const binding = this.bindings.get(event.dshSessionId ?? '');
+        if (binding && binding.id === event.id) binding.initialize = event.data;
+      }
+      if (event.type === 'session_suspended') {
+        const binding = this.bindings.get(event.dshSessionId ?? '');
+        if (binding && binding.id === event.id) binding.state = 'suspended';
+      }
+      if (event.type === 'session_ready' || event.type === 'session_resumed') {
+        const binding = this.bindings.get(event.dshSessionId ?? '');
+        if (binding && binding.id === event.id) {
+          binding.state = 'idle';
+          if (typeof event.data.sessionId === 'string') binding.acpSessionId = event.data.sessionId;
+        }
+      }
+      for (const listener of this.listeners.get(event.dshSessionId ?? '') ?? []) listener(event);
+      if ((event.type === 'session_update' && event.data.sessionUpdate === 'config_option_update') || ['turn_error', 'disconnected'].includes(event.type)) {
+        queueMicrotask(() => { void this.configurationChanged(event).catch((error: unknown) => { this.host.logger.error(String(error)); }); });
+      }
+    };
+    // Approval holds as long as a person may plausibly be away from the page;
+    // a short TTL used to turn an unanswered prompt into a cancelled turn.
+    this.manager = (typeof config.daemonSocket === 'string' && config.daemonSocket.length > 0
+      ? new DaemonManagerClient({
+        socketPath: config.daemonSocket,
+        onEvent,
+        onReconnect: () => { void this.reattachActiveTurns(); },
+      })
+      : new UnifiedManager({
+        ...config,
+        permissionTtlMs: config.permissionTtlMs ?? 1800000,
+        cancelGraceMs: config.cancelGraceMs ?? 30000,
+        sessionIdleMs: config.sessionIdleMs ?? 600000,
+        blankSessionIdleMs: config.blankSessionIdleMs ?? 90000,
+        evictIdle: config.evictIdle ?? true,
+        killGraceMs: config.killGraceMs ?? 1500,
+        onEvent,
+      })) as MainChatAcp['manager'];
+  }
+  async [Service.init](): Promise<void> {
+    if (typeof this.host.agents.registerDriver !== 'function' || typeof this.host.agents.executionOf !== 'function') throw new Error('ACP requires the maintained DSH 0.2.3 core with external Agent driver support');
+    // Fold the same permission knobs the core preset writes, so a subscription
+    // CLI's own tool approvals follow the session preset (never / danger-full-access).
+    this.permissionState = await this.host.sessionProjections.register<PermissionKnobs>({
+      key: 'acp-permission',
+      stateVersion: 1,
+      stateSchema: z.object({ approval: z.enum(['ask', 'never']).nullable(), sandbox: z.string().nullable() }),
+      init: () => ({ approval: null, sandbox: null }),
+      apply: (state, event) => {
+        if (event.type === 'approval/policy') return { ...state, approval: event.data.policy as 'ask' | 'never' };
+        if (event.type === 'sandbox/mode') return { ...state, sandbox: event.data.mode as string };
+        return state;
+      },
+    });
+    await this.manager.ready;
+    // Persisted engine sessions are resumable, not read-only: re-attach the Host
+    // handles before any driver is built, so a conversation that survived a
+    // restart can still be prompted (and `session/load`ed) on the same Session.
+    await this.restoreBindings();
+    const provider = createAcpDriverProvider({
+      manager: this.manager,
+      persistentDaemon: Boolean(this.config.daemonSocket),
+      lookupBinding: (id: string) => this.bindings.get(id),
+      permissionKnobs: (session: HostSession) => this.permissionState.stateOf(session),
+      releaseBinding: (binding: Binding) => this.releaseBinding(binding),
+      // Driver scope belongs to AgentLoop, whose dependencies do not include approval.
+      // Keep service access in this Host's declared context; pass the actual agent unchanged.
+      requestApproval: (request: unknown) => this.host.approval.request(request),
+      // The driver has no attachment service of its own; the Host resolves the
+      // image bytes and read-only file paths it already admitted for this Session.
+      readImage: (attachment: ImageReference) => this.readImage(attachment),
+      resolveFilePath: (attachment: AcpFileAttachmentRef) => this.resolveFilePath(attachment),
+      subscribe: (binding: Binding, listener: (event: HostEvent) => void) => {
+        const id = binding.dshSessionId; const set = this.listeners.get(id) ?? new Set<(event: HostEvent) => void>(); this.listeners.set(id, set); set.add(listener);
+        return () => { set.delete(listener); if (!set.size) this.listeners.delete(id); };
+      },
+      // Diagnostics are appended through this Host's own Session class: a
+      // plugin installed beside its own core copy would otherwise reject the Host
+      // Session instance and fail the operation the record merely describes.
+      runtime: {
+        AssistantStreamAccumulator, BlockAssembler, createAssistantMessage, createToolResultMessage,
+        appendPluginRecord: this.recordPluginRecord.bind(this),
+      },
+      // A rebuilt engine reads the exported transcript by path when its digest is
+      // not enough; diagnostics also land in diagnostics.jsonl because a Session
+      // plugin record can be rejected by a peer-copied core (see recordPluginRecord).
+      handoffRoot: this.config.stateDir,
+      recordDiagnostic: (kind: string, detail: Readonly<Record<string, unknown>>) => this.recordDiagnostic(kind, detail),
+    } as unknown as AcpDriverDependencies);
+    this.host.effect(() => this.host.agents.registerDriver('acp', provider));
+    if (this.config.daemonSocket) {
+      queueMicrotask(() => { void this.reattachActiveTurns(); });
+    }
+    // Exact-model metadata only: the Host resolves declared modalities through
+    // `ctx.llm` before admitting an image, and an unregistered provider throws.
+    // These routes advertise no models, so the native catalog is unchanged.
+    if (typeof this.host.llm?.registerAdapter === 'function') {
+      try {
+        const metadata = new AcpModelMetadata(this.windows, this.efforts);
+        this.host.effect(() => this.host.llm!.registerAdapter([...providers], metadata));
+      } catch (error) { await this.recordFailure('register-adapter', error); }
+    }
+    this.host.on('workspace/session-archived', async (...args: unknown[]) => {
+      const { sessionId } = args[0] as { sessionId: string };
+      // Release both in-process handles and restored post-restart bindings on archive.
+      const handle = this.handles.get(sessionId);
+      if (handle) await handle.dispose();
+      const binding = this.bindings.get(sessionId);
+      if (binding) await this.releaseBinding(binding as unknown as Binding);
+    });
+    this.host.effect(() => async () => {
+      for (const timer of this.discoveryTimers.values()) clearTimeout(timer);
+      this.discoveryTimers.clear();
+      const results = await Promise.allSettled([...this.handles.values()].map((h) => h.dispose()));
+      try { await this.manager.close(); } finally {
+        const failed = results.filter((r) => r.status === 'rejected');
+        if (failed.length) throw new AggregateError(failed.map((r) => (r as PromiseRejectedResult).reason), 'External Agent cleanup failed');
+      }
+    });
+  }
+  /**
+   * Re-attach Host handles to every persisted engine binding.
+   *
+   * Archiving is the one explicit end of a conversation: those sessions stay
+   * out of the map and therefore stay read-only in the UI. Everything else gets
+   * its handle back, because the engine session can be reopened.
+   */
+  async restoreBindings(): Promise<void> {
+    const archived = new Set(this.host.workspaceRegistry?.archivedSessionIds ?? []);
+    let handles;
+    try { handles = await this.manager.durableHandles({ userId: this.identity.userId, device: this.identity.device }); }
+    catch (error) { await this.recordFailure('restore-bindings', error); return; }
+    for (const handle of handles) {
+      if (!handle || typeof handle.dshSessionId !== 'string' || !handle.dshSessionId) continue;
+      if (archived.has(handle.dshSessionId)) continue;
+      if (handle.initialize !== undefined && (handle.engine === 'agy' || handle.engine === 'copilot')) {
+        this.engineCapabilities.set(handle.engine, handle.initialize);
+      }
+      this.bindings.set(handle.dshSessionId, { ...handle } as unknown as HostBinding);
+    }
+  }
+  /**
+   * Re-attach live or recently-completed daemon turns after a DSH restart so
+   * in-flight ACP conversations continue seamlessly with zero lost output.
+   */
+  async reattachActiveTurns(): Promise<void> {
+    if (!('activeTurns' in this.manager) || typeof this.manager.activeTurns !== 'function') return;
+    let turns: DaemonActiveTurn[];
+    try { turns = await this.manager.activeTurns(this.identity); }
+    catch (error) { await this.recordFailure('reattach-active-turns', error); return; }
+    const archived = new Set(this.host.workspaceRegistry?.archivedSessionIds ?? []);
+    for (const turn of turns) {
+      const sid = turn.dshSessionId;
+      if (!sid || archived.has(sid) || this.reattaching.has(sid)) continue;
+      const binding = this.bindings.get(sid);
+      if (!binding || binding.id !== turn.id) continue;
+      this.reattaching.add(sid);
+      void (async () => {
+        try {
+          let agent = this.host.agents.get(sid);
+          if (!agent && typeof this.host.agents.resume === 'function') {
+            const resumed = await this.host.agents.resume({
+              resumeSessionId: sid,
+              agentOptions: {
+                execution: 'acp',
+                provider: 'acp:' + binding.engine,
+                ...(binding.modelId ? { model: binding.modelId } : {}),
+              },
+            });
+            this.handles.set(sid, resumed);
+            agent = resumed.agent ?? this.host.agents.get(sid);
+          }
+          await agent?.reattachTurn?.({ turnId: turn.turnId });
+        } catch (error) {
+          await this.recordFailure('reattach:' + binding.engine, error);
+        } finally {
+          this.reattaching.delete(sid);
+        }
+      })();
+    }
+  }
+  async releaseBinding(binding: Binding): Promise<void> {
+    if (this.bindings.get(binding.dshSessionId)?.id !== binding.id) return;
+    this.releasing.add(binding.dshSessionId);
+    try {
+      // Dispose every live handle, but only archiving drops the durable mapping:
+      // a host restart or any other disposal must not turn the session read-only.
+      this.handles.delete(binding.dshSessionId);
+      this.listeners.delete(binding.dshSessionId);
+      if (new Set(this.host.workspaceRegistry?.archivedSessionIds ?? []).has(binding.dshSessionId)) this.bindings.delete(binding.dshSessionId);
+      await this.manager.closeSession({ ...this.identity, id: binding.id });
+    } finally { this.releasing.delete(binding.dshSessionId); }
+  }
+  async configurationChanged(event: HostEvent): Promise<void> {
+    const binding = this.bindings.get(event.dshSessionId ?? '');
+    // Discovery failures/close must not invalidate their own catalog request.
+    // Explicit catalog refresh remains the retry path after official login.
+    // A binding being released is disposing its CLI on purpose; its terminal
+    // events are cleanup, not an engine failure.
+    if (!binding || this.releasing.has(binding.dshSessionId)) return;
+    {
+      const snapshot = await (this.manager as { snapshot(input: { userId: string; device: string; id: string }): Promise<SessionView> }).snapshot({ ...this.identity, id: binding.id });
+      if (this.bindings.get(event.dshSessionId ?? '') !== binding) return;
+      Object.assign(binding, snapshot);
+      const agent = this.host.agents.get(binding.dshSessionId);
+      if (agent && snapshot.models.currentModelId) {
+        const selected: ModelSelection = { execution: 'acp', provider: 'acp:' + binding.engine, model: snapshot.modelId, displayName: snapshot.displayName };
+        const current = agent.model.current();
+        if (current?.model !== selected.model || current?.displayName !== selected.displayName) agent.session.append('execution/model-confirmed', selected);
+      }
+    }
+    let catalogAffected = false;
+    if (['turn_error', 'disconnected'].includes(event.type)) {
+      // Only the probe's own failure invalidates the catalogue. Any other
+      // conversation dying says nothing about the engine's advertised models,
+      // and dropping the probe would spend an extra CLI just to list them again.
+      const probe = this.probes.get(event.engine as EngineName);
+      if (probe && probe.id === binding.id) {
+        this.probes.delete(event.engine as EngineName);
+        await this.manager.closeSession({ ...this.identity, id: probe.id });
+        catalogAffected = true;
+      }
+    }
+    // Avoid broadcasting catalog-updated on every routine per-session config echo
+    // (which would trigger redundant client catalog reloads mid-switch).
+    if (catalogAffected) this.host.emit('external-agents/catalog-updated');
+  }
+  loadCatalogCache(): CatalogCache | null {
+    if (!this.catalogCacheFile) return null;
+    try {
+      const d = JSON.parse(readFileSync(this.catalogCacheFile, 'utf8')) as CatalogCache;
+      return d && Array.isArray(d.groups) && Number.isFinite(d.fetchedAt) ? d : null;
+    } catch { return null; }
+  }
+  saveCatalogCache(result: CatalogResult): void {
+    const capabilities: Partial<Record<EngineName, unknown>> = {};
+    for (const [engine, caps] of this.engineCapabilities) capabilities[engine] = caps;
+    const efforts: Partial<Record<EngineName, string[]>> = {};
+    for (const [engine, tiers] of this.efforts) efforts[engine] = tiers;
+    const d: CatalogCache = { groups: result.groups, failures: result.failures, fetchedAt: Date.now(), capabilities, efforts };
+    this.catalogCache = d;
+    if (!this.catalogCacheFile) return;
+    try { writeFileSync(this.catalogCacheFile, JSON.stringify(d)); } catch { /* 缓存写入失败不影响目录 */ }
+  }
+  catalogCacheFresh(): boolean { return this.catalogTtlMs > 0 && this.catalogCache !== null && Date.now() - this.catalogCache.fetchedAt < this.catalogTtlMs; }
+  async catalog(): Promise<CatalogResult> {
+    // 显式刷新：存在 catalog-refresh 文件时跳过缓存并删除该文件（运维/用户手动触发）。
+    let force = false;
+    if (this.catalogRefreshFile) { try { if (existsSync(this.catalogRefreshFile)) { unlinkSync(this.catalogRefreshFile); force = true; } } catch { /* 忽略刷新标记读写失败 */ } }
+    if (!force && this.catalogCacheFresh() && this.catalogCache) return { groups: this.catalogCache.groups, failures: this.catalogCache.failures };
+    if (this.catalogWork) return this.catalogWork;
+    this.catalogWork = this.readCatalog().then((result) => { this.saveCatalogCache(result); return result; }).finally(() => { this.catalogWork = null; });
+    return this.catalogWork;
+  }
+  async readCatalog(): Promise<CatalogResult> {
+    // Re-read on every catalog refresh: editing the shared policy file then
+    // "refresh model list" applies it without restarting the instance.
+    this.modelPolicy = resolveModelPolicy(this.config, { log: (message) => this.host.logger.error(message) });
+    if ('reloadPolicy' in this.manager && typeof this.manager.reloadPolicy === 'function') {
+      await this.manager.reloadPolicy(this.config.policyFile).catch(() => {});
+    }
+    const groups: CatalogGroup[] = [], failures: CatalogFailure[] = [];
+    for (const engine of ['agy', 'copilot'] as const) {
+      try {
+        let probe = this.probes.get(engine);
+        if (!probe) {
+          const cwd = resolve(join(this.config.workspaceRoot, 'discovery', engine)); await mkdir(cwd, { recursive: true, mode: 0o700 });
+          probe = await this.manager.prepare({ ...this.identity, dshSessionId: 'discovery-' + randomUUID(), engine, cwd, pinned: true });
+          if (probe.id) this.probes.set(engine, probe);
+        } else probe = await (this.manager as { snapshot(input: { userId: string; device: string; id: string }): Promise<SessionView> }).snapshot({ ...this.identity, id: probe.id });
+        if (probe.state !== 'idle') {
+          this.probes.delete(engine);
+          await this.manager.closeSession({ ...this.identity, id: probe.id });
+          if (probe.state === 'login_required') throw new Error('待登录：请完成此订阅的登录后重新加载模型列表');
+          throw new Error('订阅连接已结束，请重新加载模型列表');
+        }
+        if (probe.initialize !== undefined) this.engineCapabilities.set(engine, probe.initialize);
+        const tiers = effortIds(probe.configOptions ?? []);
+        if (tiers.length > 0) this.efforts.set(engine, tiers);
+        const models = (probe.models.availableModels ?? []).map((m) => ({ id: m.modelId, name: m.name ?? m.modelId, description: labels[engine] + ' 订阅；切换引擎时新建会话，仅保留可见历史，新引擎不继承上下文' }));
+        if (!models.length) throw new Error('此订阅暂无可用模型，请检查登录与订阅状态');
+        groups.push({ id: 'acp:' + engine, name: labels[engine], models });
+      } catch (error) { await this.recordFailure('catalog:' + engine, error); failures.push({ id: 'acp:' + engine, name: labels[engine], message: subscriptionFailure(error) }); }
+    }
+    // 探测会话默认保留（与既有预算语义一致）；discoveryIdleMs>0 时在空闲超时后关闭，
+    // 释放两个 ACP 子进程（各 200–300MB）；下次刷新模型列表时按需重开。
+    if (this.closeDiscoveryAfterRead) {
+      for (const timer of this.discoveryTimers.values()) clearTimeout(timer);
+      this.discoveryTimers.clear();
+      for (const [engine, probe] of [...this.probes]) {
+        this.probes.delete(engine);
+        try { await this.manager.closeSession({ ...this.identity, id: probe.id }); } catch { /* 关闭失败不影响目录返回 */ }
+      }
+    } else if (this.discoveryIdleMs > 0) {
+      for (const [engine, probe] of [...this.probes]) {
+        const timer = this.discoveryTimers.get(engine);
+        if (timer) clearTimeout(timer);
+        const t = setTimeout(async () => {
+          this.discoveryTimers.delete(engine);
+          if (this.probes.get(engine)?.id !== probe.id) return;
+          this.probes.delete(engine);
+          try { await this.manager.closeSession({ ...this.identity, id: probe.id }); } catch { /* 空闲关闭失败忽略 */ }
+        }, this.discoveryIdleMs);
+        if (typeof t.unref === 'function') t.unref();
+        this.discoveryTimers.set(engine, t);
+      }
+    }
+    return { groups, failures };
+  }
+  handlesSelection(agent: HostAgent, request: { provider: string }): boolean {
+    return !!engineFor(request.provider) || this.host.agents.executionOf(agent.session) === 'acp';
+  }
+  /** Whether the bound engine declared image prompt input for this Session. */
+  imageCapable(binding: { initialize?: unknown } | undefined): boolean {
+    const initialize = binding?.initialize as { agentCapabilities?: { promptCapabilities?: { image?: boolean } } } | undefined;
+    return initialize?.agentCapabilities?.promptCapabilities?.image === true;
+  }
+  /**
+   * Read one durable image as base64 for an ACP prompt.
+   *
+   * The driver runs outside the attachment service, so the Host resolves the
+   * bytes it already admitted; nothing is cached or written to a diagnostic.
+   */
+  async readImage(attachment: { attachmentId: string }): Promise<{ data: string; mimeType: string }> {
+    const store = this.host.get('attachments') as Partial<AttachmentStore> | undefined;
+    if (typeof store?.readImage !== 'function') throw new Error('图片附件读取不可用，请仅发送文字内容。');
+    const stored = await store.readImage(attachment);
+    return { data: Buffer.from(stored.data).toString('base64'), mimeType: stored.ref.mediaType };
+  }
+  /**
+   * Resolve one durable file attachment to its read-only host path so an
+   * external CLI can inspect it directly with its own file tools.
+   */
+  resolveFilePath(attachment: AcpFileAttachmentRef): string | undefined {
+    const store = this.host.get('attachments') as Partial<AttachmentStore> | undefined;
+    if (typeof store?.fileHostPath !== 'function') return undefined;
+    try {
+      const hostPath = store.fileHostPath(attachment);
+      return typeof hostPath === 'string' && hostPath.length > 0 ? hostPath : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  validatePrompt(agent: HostAgent, request: { content: readonly unknown[] }): void {
+    if (this.host.agents.executionOf(agent.session) !== 'acp') return;
+    const binding = this.bindings.get(agent.id);
+    if (!binding) throw new Error('此对话已结束连接，历史记录仍保留，请新建对话继续');
+    // Text and image content are accepted. `steer` is accepted too: the driver
+    // cancels the active subscription turn and resends the interruption merged
+    // with the instruction it interrupted, which is this engine's steering.
+    // The web composer uploads images first and sends `{ type: 'file', receiptId }`;
+    // the core resolves receipts only after this check, so resolve them here.
+    // An unknown receipt is left for the core to reject as FILE_NOT_STAGED.
+    const uploads = this.host.get('fileUploads') as { resolve?(agent: HostAgent, receiptId: string): unknown } | undefined;
+    const content: unknown[] = [];
+    for (const part of request.content) {
+      const receiptId = (part as { type?: unknown; receiptId?: unknown } | null)?.type === 'file' ? (part as { receiptId?: unknown }).receiptId : undefined;
+      if (typeof receiptId !== 'string' || typeof uploads?.resolve !== 'function') { content.push(part); continue; }
+      const staged = uploads.resolve(agent, receiptId);
+      if (staged === undefined) return;
+      content.push(staged);
+    }
+    validatePromptContent(content as Parameters<typeof validatePromptContent>[0], { images: this.imageCapable(binding) });
+  }
+  /** Resolve the human-facing display name for a model from cached catalog or active probe. */
+  modelDisplayName(engine: EngineName, modelId: string): string {
+    const providerId = 'acp:' + engine;
+    const fromCache = this.catalogCache?.groups.find((g) => g.id === providerId)?.models.find((m) => m.id === modelId)?.name;
+    if (fromCache) return fromCache;
+    const fromProbe = this.probes.get(engine)?.models.availableModels?.find((m) => m.modelId === modelId)?.name;
+    return fromProbe ?? modelId;
+  }
+  /** Brief yield after session publication so `api-session/added` flushes before RPC return. */
+  private async flushPublishedSession(): Promise<void> {
+    if (this.publishFlushMs <= 0) return;
+    await new Promise<void>((resolveTimer) => {
+      const t = setTimeout(resolveTimer, this.publishFlushMs);
+      t.unref?.();
+    });
+  }
+  /**
+   * Warm a deferred/suspended CLI session in the background without blocking UI RPCs.
+   * Failures are recorded to `diagnostics.jsonl`; the first user prompt retries or surfaces them.
+   */
+  scheduleWarmup(sessionId: string, binding: HostBinding, modelId: string, reasoningEffort?: string): void {
+    let work: Promise<void> | undefined;
+    work = (async () => {
+      try {
+        if (this.releasing.has(sessionId) || this.bindings.get(sessionId) !== binding) return;
+        const snapshot = await this.manager.warm({
+          ...this.identity,
+          id: binding.id,
+          modelId,
+          ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+        });
+        if (this.releasing.has(sessionId) || this.bindings.get(sessionId) !== binding) return;
+        Object.assign(binding, snapshot);
+        if (snapshot.initialize !== undefined && (binding.engine === 'agy' || binding.engine === 'copilot')) {
+          this.engineCapabilities.set(binding.engine, snapshot.initialize);
+        }
+        const agent = this.host.agents.get(sessionId);
+        if (agent && snapshot.modelId) {
+          const current = agent.model.current();
+          if (current?.model !== snapshot.modelId || current?.displayName !== snapshot.displayName) {
+            agent.session.append('execution/model-confirmed', {
+              execution: 'acp',
+              provider: 'acp:' + binding.engine,
+              model: snapshot.modelId,
+              displayName: snapshot.displayName,
+            });
+          }
+        }
+      } catch (error) {
+        if (!this.releasing.has(sessionId)) {
+          await this.recordFailure('warmup:' + binding.engine, error);
+        }
+      } finally {
+        if (this.warmups.get(sessionId) === work) this.warmups.delete(sessionId);
+      }
+    })();
+    this.warmups.set(sessionId, work);
+  }
+  /**
+   * Visible history for a Session that continues this conversation elsewhere.
+   *
+   * A brand-new conversation (no turns or messages, only initial permission/sandbox
+   * setup events) is NOT marked as a seeded fork so the UI never displays an
+   * "inherited history" divider on an empty chat; its setup events are replayed
+   * directly on the new Session instead.
+   */
+  private async inheritedSeed(agent: HostAgent, options: { readonly bound?: boolean } = {}): Promise<{
+    isSeeded: boolean;
+    length: number;
+    seed: SessionEvent[];
+    setupEvents: Array<{ type: string; data: unknown }>;
+    bounded?: BoundedInheritance;
+    notice?: RelayNotice;
+  }> {
+    const source = agent.session.snapshotEvents?.() ?? [];
+    const { events, inherited } = transplantEvents(source);
+    if (!hasConversationHistory(events)) {
+      return { isSeeded: false, length: 0, seed: [], setupEvents: extractSetupEvents(events) };
+    }
+    // A native continuation sends its inherited log to the model on the first
+    // turn, so that direction applies the relay budget and leaves a digest for
+    // the model-facing context. The ACP-engine direction stays unbounded on
+    // purpose: the CLI owns its context and never receives this log.
+    const bounded = options.bound ? boundInheritance(events, RELAY_INHERIT_MAX_CHARS) : undefined;
+    const seeded = bounded?.events ?? events;
+    const length = bounded?.inherited ?? inherited;
+    let notice: RelayNotice | undefined;
+    if (bounded?.truncated) {
+      try {
+        notice = await this.relayNotice(agent.id, source, bounded);
+      } catch (error) {
+        // A relay must not fail because its digest did; the bound already applies.
+        await this.recordFailure('continue-on-native:digest', error);
+      }
+    }
+    return {
+      isSeeded: true,
+      length,
+      seed: buildForkSeed(seeded, (length - 1) as unknown as Parameters<typeof buildForkSeed>[1]),
+      setupEvents: [],
+      ...(bounded === undefined ? {} : { bounded }),
+      ...(notice === undefined ? {} : { notice }),
+    };
+  }
+  /**
+   * Digest and on-demand transcript for a native continuation that had to be bounded.
+   *
+   * The source Session keeps the full conversation; the exported file is the
+   * readable copy the digest points at, for an agent that needs more than the
+   * goal, decisions, artifacts and next step the digest carries.
+   *
+   * @param sourceSessionId - Session whose conversation is being continued.
+   * @param source - that Session's durable events.
+   * @param bounded - what the relay budget kept and dropped.
+   * @returns the model-facing message and the durable diagnostic row.
+   */
+  private async relayNotice(sourceSessionId: string, source: readonly SessionEvent[], bounded: BoundedInheritance): Promise<RelayNotice> {
+    const events = source as readonly { readonly type?: unknown; readonly data?: unknown }[];
+    const messages = handoffMessages(events);
+    let pointer: string | undefined;
+    try {
+      pointer = await writeHandoffTranscript(
+        this.config.stateDir,
+        sourceSessionId,
+        renderHandoffTranscript(transcriptEntries(events), { sessionId: sourceSessionId, note: 'continue-on-native relay transcript' }),
+      );
+    } catch (error) {
+      await this.recordFailure('continue-on-native:export', error);
+    }
+    const digest = buildHandoffDigest(messages, {
+      artifacts: artifactPaths(events),
+      ...(pointer === undefined ? {} : { pointer }),
+      sourceSessionId,
+      note: `接力预算 ${bounded.sourceChars > RELAY_INHERIT_MAX_CHARS ? RELAY_INHERIT_MAX_CHARS : bounded.sourceChars} 字符：迁移后可见历史 ${bounded.keptChars} 字符（原 ${bounded.sourceChars}），省略 ${bounded.droppedEvents} 条事件，截断 ${bounded.cappedResults} 条超长工具输出。`,
+    });
+    return {
+      message: {
+        id: randomUUID(),
+        role: 'user',
+        content: [{ type: 'text', text: digest.text }],
+        source: { kind: 'handoff', form: 'digest' },
+      },
+      diagnostic: {
+        sessionId: sourceSessionId,
+        sourceChars: bounded.sourceChars,
+        keptChars: bounded.keptChars,
+        droppedEvents: bounded.droppedEvents,
+        cappedResults: bounded.cappedResults,
+        chars: digest.chars,
+        truncated: digest.truncated,
+        // diagnostics.jsonl keeps deployment paths out; the file name identifies the export.
+        ...(pointer === undefined ? {} : { export: handoffFileName(pointer) }),
+      },
+    };
+  }
+  /**
+   * Continue one subscription conversation on a native model in a new Session.
+   */
+  async continueOnNative(agent: HostAgent, request: { provider: string; model: string; reasoningEffort?: string }): Promise<{ selected: Record<string, unknown>; sessionId: string }> {
+    const sessionId = 'session-' + randomUUID();
+    const cwd = agent.session.header.cwd;
+    if (!cwd) throw new Error('会话缺少工作目录');
+    const inherited = await this.inheritedSeed(agent, { bound: true });
+    let created: CreatedAgent | undefined;
+    try {
+      created = await this.host.agents.create({
+        sessionId,
+        meta: inherited.isSeeded ? { cwd, parentSession: agent.id, isSeeded: true } : { cwd, isSeeded: false },
+        inheritedEventCount: inherited.length,
+        seed: inherited.seed,
+        agentOptions: { provider: request.provider, model: request.model, ...(request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort }) },
+        setup: async (_ctx, external) => {
+          for (const ev of inherited.setupEvents) external.session.append(ev.type, ev.data);
+          external.session.append('model/selection', { provider: request.provider, model: request.model, ...(request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort }) });
+        },
+      });
+      this.handles.set(sessionId, created);
+      if (inherited.notice) {
+        // The bounded visible history keeps the chat readable; the digest rides the
+        // native context channel so the model still knows the goal and next step.
+        try { created.agent?.inject?.(inherited.notice.message); }
+        catch (error) { await this.recordFailure('continue-on-native:inject', error); }
+        this.recordDiagnostic('continue-on-native', inherited.notice.diagnostic);
+      }
+      const workspace = this.host.workspaceRegistry.list().find((w) => w.sessionIds.includes(agent.id));
+      if (workspace) await workspace.attachSession(sessionId);
+      // Suspend the old ACP CLI in background so switching back to native does not leave idle CLIs running.
+      const prevBinding = this.bindings.get(agent.id);
+      if (prevBinding) {
+        void this.manager.suspendSession({ ...this.identity, id: prevBinding.id }, 'switched_to_native').catch(() => {});
+      }
+      await this.flushPublishedSession();
+      return { selected: { provider: request.provider, model: request.model, ...(request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort }) }, sessionId };
+    } catch (error) {
+      if (created) await Promise.resolve().then(() => created!.dispose()).catch(() => { /* dispose 失败不掩盖原始错误 */ });
+      this.handles.delete(sessionId);
+      await this.recordFailure('select:native:continue', error);
+      throw new Error(subscriptionFailure(error));
+    }
+  }
+
+  /**
+   * Append one ACP bookkeeping record through the Host Session it belongs to.
+   *
+   * A plugin package ships its own peer dependencies, so `appendPluginRecord`
+   * may come from a different @deepseek-ai/dsh-session copy than the one that
+   * built this Session. That copy reaches a private method of its own class and
+   * rejects the Host instance outright ("Receiver must be an instance of class
+   * Session"). Such a record describes state; it is never the state itself, so a
+   * copy mismatch drops the record and records the reason once.
+   */
+  recordPluginRecord(session: HostSession, type: string, data: unknown): unknown {
+    const append = appendPluginRecord as unknown as (target: unknown, eventType: string, payload: unknown) => unknown;
+    try { return append(session, type, data); }
+    catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      if (!this.pluginRecordFailure) { this.pluginRecordFailure = failure; void this.recordFailure('plugin-record', failure); }
+      return undefined;
+    }
+  }
+  /**
+   * Record one failed subscription operation with its redacted first cause.
+   *
+   * The selector copy is deliberately first-party only, and a Cordis logger
+   * exporter is not guaranteed in a deployment, so an opaque failure used to
+   * leave no trace at all: `setEffort is not a function` and a real engine
+   * outage looked identical and neither was recoverable from the device. One
+   * JSONL line per failure keeps the exact stage and cause queryable.
+   */
+  async recordFailure(stage: string, error: unknown): Promise<void> {
+    const message = diagnosticMessage(error);
+    this.host.logger.error(`${stage}: ${message}`);
+    // A JSON-RPC failure often carries only a code ("Internal error"), so the
+    // record keeps the code too: it is the only stable handle on some engines.
+    const code = (error as { code?: unknown } | null | undefined)?.code;
+    const record = { at: new Date().toISOString(), stage, cause: causeExcerpt(message), ...(code === undefined ? {} : { code: String(code).slice(0, 40) }) };
+    try { await appendFile(join(this.config.stateDir, 'diagnostics.jsonl'), JSON.stringify(record) + String.fromCharCode(10), { mode: 0o600 }); }
+    catch (writeError) { this.host.logger.error(`diagnostics.jsonl unwritable: ${diagnosticMessage(writeError)}`); }
+  }
+  /**
+   * Append one structured diagnostic record.
+   *
+   * Relay bounds and digest failures are recorded here as well as on the
+   * Session: a Session plugin record can be rejected by a peer-copied core (see
+   * {@link recordPluginRecord}), and a bound without evidence would be
+   * indistinguishable from a silent truncation.
+   *
+   * @param stage - stable operation name (`continue-on-native`, `continuation-summary`, ...).
+   * @param detail - JSON-safe fields describing what happened.
+   */
+  recordDiagnostic(stage: string, detail: Readonly<Record<string, unknown>>): void {
+    const record = { at: new Date().toISOString(), stage, ...detail };
+    void appendFile(join(this.config.stateDir, 'diagnostics.jsonl'), JSON.stringify(record) + String.fromCharCode(10), { mode: 0o600 })
+      .catch((error: unknown) => { this.host.logger.error(`diagnostics.jsonl unwritable: ${diagnosticMessage(error)}`); });
+  }
+  /**
+   * Apply one reasoning tier without failing the model switch it follows.
+   */
+  async applyEffort(id: string, effort: string | undefined | null): Promise<string | undefined> {
+    if (effort === undefined || effort === null || effort === '') return undefined;
+    try { await this.manager.setEffort({ ...this.identity, id }, effort); return effort; }
+    catch (error) { await this.recordFailure('apply-effort', error); return undefined; }
+  }
+  async selectModel(agent: HostAgent, request: { provider: string; model: string; reasoningEffort?: string }): Promise<{ selected?: Record<string, unknown>; sessionId?: string }> {
+    if (agent.status !== 'idle') throw new Error('请先停止当前回合再切换模型');
+    const engine = engineFor(request.provider);
+    if (!engine) {
+      // Native target: the durable binding cannot change inside one Session, so a
+      // fresh native Session inherits the conversation and the client switches to
+      // it silently. A native Session selecting a native model keeps using the
+      // core path.
+      if (this.host.agents.executionOf(agent.session) !== 'acp') throw new Error('切换到其他订阅请新建对话；当前对话及上下文仍保留');
+      return this.continueOnNative(agent, request);
+    }
+    let binding = this.bindings.get(agent.id);
+    if (binding && binding.engine === engine) {
+      const current = binding;
+      return agent.runMaintenance(async () => {
+        let stage = 'switch-model';
+        try {
+          const live = await this.manager.isLive({ ...this.identity, id: current.id });
+          // If the CLI process is currently suspended (not yet warmed / idle-evicted)
+          // and no explicit effort verification is required, update the binding
+          // immediately and warm asynchronously so the UI is never blocked.
+          if (!live && request.reasoningEffort === undefined) {
+            const displayName = this.modelDisplayName(engine, request.model);
+            const updated = await this.manager.setDeferredModel({ ...this.identity, id: current.id, modelId: request.model, displayName });
+            Object.assign(current, updated);
+            const selected: ModelSelection = { execution: 'acp', provider: request.provider, model: updated.modelId, displayName: updated.displayName };
+            agent.session.append('execution/model-confirmed', selected);
+            this.scheduleWarmup(agent.id, current, request.model);
+            return { selected: selected as unknown as Record<string, unknown> };
+          }
+          const previousModel = current.modelId;
+          const confirmed = await this.manager.setModel({ ...this.identity, id: current.id, modelId: request.model });
+          Object.assign(current, confirmed);
+          // 思考档位是独立 config option（agy: thought_level / copilot: reasoning_effort），
+          // 与模型切换分开下发；max 引擎不支持时降级到 xhigh。
+          stage = 'apply-effort';
+          const effort = await this.applyEffort(current.id, request.reasoningEffort);
+          // A tier the engine refused must not be reported as confirmed. It only
+          // fails the whole operation when the model itself did not change.
+          if (request.reasoningEffort !== undefined && effort === undefined && confirmed.modelId === previousModel) throw new Error(`Reasoning effort "${request.reasoningEffort}" was not applied by this engine`);
+          const selected: ModelSelection = { execution: 'acp', provider: request.provider, model: confirmed.modelId, displayName: confirmed.displayName, ...(effort === undefined ? {} : { reasoningEffort: effort }) };
+          agent.session.append('execution/model-confirmed', selected);
+          return { selected: selected as unknown as Record<string, unknown> };
+        } catch (error) { await this.recordFailure('select:' + engine + ':' + stage, error); throw new Error(subscriptionFailure(error)); }
+      });
+    }
+    // A new full Agent owns the chosen engine. Create the Host Session immediately
+    // with a deferred binding and warm the external CLI asynchronously in the
+    // background so the frontend model switch never blocks for seconds.
+    const sessionId = 'session-' + randomUUID();
+    const cwd = agent.session.header.cwd;
+    if (!cwd) throw new Error('会话缺少工作目录');
+    const inherited = await this.inheritedSeed(agent);
+    const displayName = this.modelDisplayName(engine, request.model);
+    let created: CreatedAgent | undefined;
+    let newPreparedId: string | undefined;
+    let stage = 'create-engine-session';
+    try {
+      if (!allowedModel(engine, request.model, displayName)) throw new Error('Model was not advertised by this engine');
+      binding = await this.manager.createDeferred({
+        ...this.identity,
+        dshSessionId: sessionId,
+        engine,
+        cwd,
+        modelId: request.model,
+        displayName,
+        initialize: this.engineCapabilities.get(engine),
+      });
+      newPreparedId = binding.id;
+      stage = 'bind-host-session';
+      this.bindings.set(sessionId, binding);
+      const knownEfforts = this.efforts.get(engine);
+      const initialEffort = request.reasoningEffort !== undefined && (!knownEfforts || knownEfforts.length === 0 || knownEfforts.includes(request.reasoningEffort))
+        ? request.reasoningEffort
+        : undefined;
+      const selected: ModelSelection = {
+        execution: 'acp',
+        provider: request.provider,
+        model: binding.modelId,
+        displayName: binding.displayName,
+        ...(initialEffort === undefined ? {} : { reasoningEffort: initialEffort }),
+      };
+      created = await this.host.agents.create({
+        sessionId,
+        meta: inherited.isSeeded ? { cwd, parentSession: agent.id, isSeeded: true } : { cwd, isSeeded: false },
+        inheritedEventCount: inherited.length,
+        seed: inherited.seed,
+        agentOptions: { execution: 'acp', provider: request.provider, model: binding.modelId },
+        setup: async (_ctx, external) => {
+          for (const ev of inherited.setupEvents) external.session.append(ev.type, ev.data);
+          this.recordPluginRecord(external.session, 'plugin:acp/session-bound', {
+            engine,
+            externalSessionId: binding!.acpSessionId ?? null,
+            userId: this.identity.userId,
+            device: this.identity.device,
+            cwd,
+            ...(inherited.isSeeded ? { sourceSessionId: agent.id } : {}),
+            recovery: 'resumable',
+          });
+          external.session.append('execution/model-confirmed', selected);
+        },
+      });
+      this.handles.set(sessionId, created);
+      stage = 'attach-workspace';
+      const workspace = this.host.workspaceRegistry.list().find((w) => w.sessionIds.includes(agent.id));
+      if (workspace) await workspace.attachSession(sessionId);
+      if (!inherited.isSeeded && typeof this.host.workspaceRegistry.archiveSession === 'function') {
+        void this.host.workspaceRegistry.archiveSession(agent.id).catch(() => {});
+      }
+      // Suspend the previous ACP session's CLI in background (keeps it resumable without leaking idle CLIs).
+      const prevBinding = this.bindings.get(agent.id);
+      if (prevBinding) {
+        void this.manager.suspendSession({ ...this.identity, id: prevBinding.id }, 'switched_engine').catch(() => {});
+      }
+      // Warm the new CLI asynchronously in the background without blocking this RPC.
+      this.scheduleWarmup(sessionId, binding, request.model, request.reasoningEffort);
+      await this.flushPublishedSession();
+      return { selected: selected as unknown as Record<string, unknown>, sessionId };
+    } catch (error) {
+      const cleanup: Promise<unknown>[] = [];
+      if (created) cleanup.push(Promise.resolve().then(() => created!.dispose()));
+      if (newPreparedId) cleanup.push(Promise.resolve().then(() => this.manager.closeSession({ ...this.identity, id: newPreparedId! })));
+      await Promise.allSettled(cleanup);
+      this.handles.delete(sessionId);
+      this.bindings.delete(sessionId);
+      this.listeners.delete(sessionId);
+      await this.recordFailure('select:' + engine + ':' + stage, error);
+      throw new Error(subscriptionFailure(error));
+    }
+  }
+}
+export const name = 'dsh-acp';
+export const inject = MainChatAcp.inject;
+export function apply(ctx: Context, config: AcpConfig): void {
+  (ctx as unknown as { plugin(plugin: unknown, config?: unknown): void }).plugin(MainChatAcp, config);
+}

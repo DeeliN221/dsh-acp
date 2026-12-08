@@ -1,0 +1,94 @@
+# dsh-acp — 把 ACP 系的 coding agent CLI 接进 DSH 主聊天
+
+把 GitHub Copilot CLI、Google AGY 这类 coding agent CLI 以 ACP（Agent Client Protocol）接进 DSH 主聊天：CLI 保留自己的登录、模型、工具与隐藏上下文，DSH 只提供会话壳——用起来等同于在终端跑官方 CLI，而不是调用模型 API。DSH 不注册 LLM adapter、不转发订阅令牌、不新增聊天面板。
+
+## 工作方式
+
+- 已由官方 CLI 报告的模型出现在现有模型选择器里；选中后 DSH 绑定引擎与工作目录，在该设备启动官方 CLI，并以 ACP（stdio）驱动它。
+- 回合、流式输出、工具行、逐次审批与停止全部复用现有主聊天：订阅回合发布原生会话事件，因此没有独立面板。
+- 登录、模型、工具与隐藏上下文都留在 CLI 侧；DSH 不提取、不复制、不转发凭据。没有认证时目录显示待登录，不伪造模型、不回退到 API。
+
+## 安装与配置
+
+要求：Node ≥24，以及包含外部 Agent driver 契约的维护核心（peer 范围 `>=0.2.3 <0.3.0`）。通过 DSH bundle 安装并在 profile 中启用；Host 入口 id 与浏览器注册 id 均为 `dsh-acp`，由它提供 `externalAgents` 服务。
+
+必填配置（均为绝对路径）：
+
+- `workspaceRoot`、`stateDir`：专用目录。`stateDir` 含私有消息、回复与工具参数，不得公开。
+- `ownerIdentity.userId`、`ownerIdentity.device`：本机 owner；保持稳定，持久映射会钉住 owner。
+- `engines.<engine>.executable` 与 `args`：已验证的官方 CLI 路径；默认参数 `agy` 为 `[acp]`、`copilot` 为 `[--acp, --stdio]`。
+- `engines.<engine>.home`：该 owner 在本机使用的官方 CLI HOME；不复制也不导出凭据。
+- `engines.<engine>.env`：仅在启动器依赖 `/usr/bin/env node` 或需要代理变量时显式给出；只转发基础环境白名单，token 与模型 API 变量一律排除。
+- 可选：`policyFile`、`catalogTtlMs`、`closeDiscoveryAfterRead`。
+
+官方登录由用户自己在 CLI 中完成；安装与配置见 `examples/`，占位符必须换成各设备实际值。
+
+## 模型可见性策略
+
+包内 `family` 正则只是基线过滤，不是部署设置——包是构建产物，写进去的策略会在下次构建时丢失。策略应声明在 profile 里，位于包外、升级不丢：
+
+```yaml
+engines:
+  copilot:
+    models:
+      deny: ["haiku", "*fable-5"]      # 大小写不敏感的通配，子串匹配
+      allow: ["sonnet", "opus"]        # 非空时只保留这些
+  agy:
+    models:
+      deny: ["*orchestrator*"]
+policyFile: /mnt/shared/dsh/model-policy.json   # 可选，优先于上面的列表
+```
+
+匹配对象是 `"<modelId> <displayName>"`，`*` 是唯一通配符，deny 优先于 allow。`policyFile` 是 JSON（`{"engines": {...}}`），每次刷新模型目录（设置 → 刷新模型列表）重新读取，改完无需重启；文件缺失或无效不会清空目录，最后一次有效策略继续生效。
+
+## 版本门槛与豁免
+
+peer 范围是 `>=0.2.3 <0.3.0`。若部署核心是预发布版（例如 `0.2.3-alpha.3`），semver 上低于 `0.2.3`，Host 启动时会禁用该插件行并打印 `disabling profile plugin row "dsh-acp"`。此时在 profile 的 `compatibility.json` 登记精确豁免（或用插件管理器登记同一对 `插件@版本 / 核心版本`）：
+
+```json
+{ "dsh-acp@0.4.0": ["0.2.3-alpha.3"] }
+```
+
+不登记则该插件不激活；WebUI 与其它插件不受影响。
+
+## 兼容性
+
+- Node 24+；SDK 固定 `@agentclientprotocol/sdk@2.8.0`。
+- Host 必须传入带 `createScope(key)` 与 `agentEvents(agent)` 的 `AgentDriverInput.runtime`；driver 只用这两者，不持有自己的 scope/agent 副本。缺这些接口的旧 Host 会在创建会话时被拒，早于任何 scope 或 CLI 启动；版本号相同也不等于契约满足。
+- 已安装的包按自己的 peer 解析；与运行核心的 `@deepseek-ai/dsh-session` 不是同一份时，插件记账记录无法写入 Session（`Receiver must be an instance of class Session`）。这些记录只用于记账：会被跳过、在 `diagnostics.jsonl` 记录一次，模型切换、回合与确认选择不受影响；要让记录保留，安装 peer 解析到运行核心的包。
+
+## 行为与限制
+
+- **模型**：同一引擎内切换模型等待 ACP 确认；跨引擎切换新建 DSH 会话，只迁移用户可见历史，隐藏上下文不迁移。迁移出去的会话是原生会话，它每轮都会把继承到的历史发给模型，所以继承有硬预算：超长工具输出先按条截断（带显式标记），仍超预算再丢弃最早整轮；同时把结构化交接摘要作为模型侧上下文注入新会话（目标／已定决策与约束／关键产物路径／未决项／下一步），全文导出到 `<stateDir>/handoffs/<会话>.md` 供按需读取，摘要与预算记账写 `diagnostics.jsonl`（`stage: continue-on-native`）。
+- **输入**：支持文本；仅在绑定引擎的 ACP `initialize` 声明 `promptCapabilities.image` 时支持图片；不支持文件输入。DSH 侧上下文（`Agent.inject` 排队的内容、`agent/pre-step` 上记忆召回等中间件返回的消息）在**下一轮 prompt 前置合并**注入，不打断回合；合并条数与字符数写 `plugin:acp/diagnostic`（`kind: "prompt-context"`）留痕。
+- **插话**：不是回合内 steering——取消当前回合后把插话与原指令合并重发一次（已产生工具副作用时只重发插话）；重发前按下停止则不再发送。
+- **审批**：每次请求一次性审批，无永久允许；绑定 owner/设备、会话、回合与 request，取消、终结或过期即失效；审批等待 30 分钟，取消宽限 30 秒。
+- **会话**：浏览器刷新重连现有 Host 进程、不重发 prompt；归档释放 CLI 进程并保留只读历史。
+- **断联/重启续跑**：Host 重启、CLI 进程退出或连接断开后，同一个 DSH 会话仍可继续发消息（`readonly` 只表示工作区归档）。下一轮 prompt 自动重建外部进程：引擎在 `initialize` 声明 `loadSession` 时先 `session/load` 复用引擎侧会话（`session_resumed.via="load"`，`acpSessionId` 不变）；引擎不支持或该上游会话已失活时新建引擎会话，并把**结构化交接摘要**注入（`resume_failed` → `session_resumed.via="new"` → `history_injected`）：摘要在 6000 字符硬预算内只保留目标、已定决策与约束、关键产物路径、未决项、下一步，超限带显式截断标记；原始对话（含工具行）导出到 `<stateDir>/handoffs/<会话>.md`，摘要里只给路径，引擎需要时自己读取。摘要生成失败、导出失败或引擎拒收都降级为最小摘要/丢弃注入并写诊断，不会让会话不可用；`session/load` 路径从不注入。首次注入后不再重复，`plugin:acp/diagnostic` 记录 `continuation-summary` 与 `session-resumed`。
+- **失败**：可分类失败给出一手文案，兜底附 120 字内已脱敏的首因；每次失败向 `<stateDir>/diagnostics.jsonl` 追加 `{"at","stage","cause","code"}`，凭据与绝对路径会被脱敏。认证类失败仅在尚无可见输出、无工具调用且无权限请求时重试一次。
+- **边界**：工作目录与逐次审批不是 OS 沙箱；只有 owner 浏览器可执行外部 Agent，远端主体会被维护核心拒绝；CLI stderr 不持久化。
+
+## 源码与构建
+
+- 源码、测试与脚本都是 TypeScript（`src/*.ts`、`test/**/*.ts`、`scripts/*.ts`），只有浏览器入口 `src/mainchat-client.js` 保持 JS（浏览器不能执行 TS）；运行时不需要预编译——`node` 直接跑 `.ts`（Node 24 类型擦除），测试也直接跑源码。
+- `npm run typecheck`：`tsc --noEmit` 两个工程——`src` 用 strict（`tsconfig.json`），`test`/`scripts` 用宽松档（`tsconfig.test.json`，逐步收紧）。
+- `npm run build`：esbuild 把入口打成 `dist/mainchat-host.js`（peer 外置），供 `npm pack` / 私有 registry；`dist/` 不入库。
+
+## 验证
+
+- `npm test`：协议、策略与续跑/注入单测（126 例）；stdio fixture 是合成协议回归（`--load-session` 覆盖引擎侧复用路径），不代表官方模型生成。
+- `npm run test:integration`：原生驱动、事件与历史一致性检查；所需核心 peer（`@deepseek-ai/dsh-*`）已列入 devDependencies，在公开 registry 上可用的宿主版本和本项目预期的 DSH API 一致时可运行。
+- 真实验收（官方 CLI 生成、截图、逐设备报告）不在仓库内，由部署方执行。
+
+## 发布打包
+
+- `npm pack` 直接打 npm 包（`prepack` 先 `npm run build` 产出 `dist/`）；浏览器入口是 `src/mainchat-client.js`（`exports["./client"]`）。
+- `npm run release:package -- --out <新目录> --core <core 产品目录> --esbuild <esbuild lib/main.js 绝对路径> --commit <sha>`：从冻结提交在隔离目录构建（输出目录已存在则失败），产物是候选，需真实 Agent 走查后才可发布。
+
+## 改名迁移（0.3.0）
+
+0.3.0 起仓库名、包名、cordis 入口 id、浏览器注册 id 统一为 `dsh-acp`（旧名：仓库/包 `dsh-copilot-acp`、bundle 入口 `dsh-unified-acp`、部分设备实例 id `dsh-subscription-models`）。升级时需要：
+
+- 把 profile 中指向旧 addon 的条目改为新 addon 路径与新 id，或 `disabled: true`；
+- 旧 addon 目录保留作回滚点，Host 重启后新入口才生效；
+- 浏览器注册 id 同时变化，页面需刷新一次。
