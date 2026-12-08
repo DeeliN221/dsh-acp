@@ -4,7 +4,7 @@ import { installModelSelection } from '@deepseek-ai/dsh-agent';
 import { appendPluginRecord } from '@deepseek-ai/dsh-session';
 import { buildForkSeed } from '@deepseek-ai/dsh-session';
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
-import { transplantEvents, hasConversationHistory, extractSetupEvents, boundInheritance } from './history.ts';
+import { transplantEvents, hasConversationHistory, extractSetupEvents, boundInheritance, ensureNativeSystemHead } from './history.ts';
 import type { BoundedInheritance } from './history.ts';
 import {
   RELAY_INHERIT_MAX_CHARS, artifactPaths, buildHandoffDigest, handoffFileName, handoffMessages, renderHandoffTranscript,
@@ -820,7 +820,7 @@ export class MainChatAcp extends Service {
    * "inherited history" divider on an empty chat; its setup events are replayed
    * directly on the new Session instead.
    */
-  private async inheritedSeed(agent: HostAgent, options: { readonly bound?: boolean } = {}): Promise<{
+  private async inheritedSeed(agent: HostAgent, target: 'acp' | 'native'): Promise<{
     isSeeded: boolean;
     length: number;
     seed: SessionEvent[];
@@ -829,7 +829,9 @@ export class MainChatAcp extends Service {
     notice?: RelayNotice;
   }> {
     const source = agent.session.snapshotEvents?.() ?? [];
-    const { events, inherited } = transplantEvents(source);
+    // The new native Session records its own preset in its header.
+    const history = target === 'native' ? source.filter(event => String(event.type) !== 'agent-preset/selected') : source;
+    const { events } = transplantEvents(history);
     if (!hasConversationHistory(events)) {
       return { isSeeded: false, length: 0, seed: [], setupEvents: extractSetupEvents(events) };
     }
@@ -837,9 +839,9 @@ export class MainChatAcp extends Service {
     // turn, so that direction applies the relay budget and leaves a digest for
     // the model-facing context. The ACP-engine direction stays unbounded on
     // purpose: the CLI owns its context and never receives this log.
-    const bounded = options.bound ? boundInheritance(events, RELAY_INHERIT_MAX_CHARS) : undefined;
-    const seeded = bounded?.events ?? events;
-    const length = bounded?.inherited ?? inherited;
+    const bounded = target === 'native' ? boundInheritance(events, RELAY_INHERIT_MAX_CHARS) : undefined;
+    const seeded = bounded ? ensureNativeSystemHead(bounded.events) : events;
+    const length = seeded.length;
     let notice: RelayNotice | undefined;
     if (bounded?.truncated) {
       try {
@@ -916,7 +918,7 @@ export class MainChatAcp extends Service {
     const sessionId = 'session-' + randomUUID();
     const cwd = agent.session.header.cwd;
     if (!cwd) throw new Error('会话缺少工作目录');
-    const inherited = await this.inheritedSeed(agent, { bound: true });
+    const inherited = await this.inheritedSeed(agent, 'native');
     let created: CreatedAgent | undefined;
     try {
       // Like a newly created native Session, use the deployment's current default.
@@ -1079,7 +1081,7 @@ export class MainChatAcp extends Service {
     const sessionId = 'session-' + randomUUID();
     const cwd = agent.session.header.cwd;
     if (!cwd) throw new Error('会话缺少工作目录');
-    const inherited = await this.inheritedSeed(agent);
+    const inherited = await this.inheritedSeed(agent, 'acp');
     const displayName = this.modelDisplayName(engine, request.model);
     let created: CreatedAgent | undefined;
     let newPreparedId: string | undefined;

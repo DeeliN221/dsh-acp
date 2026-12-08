@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import { RELAY_INHERIT_MAX_CHARS, relayedPayloadSize } from './handoff.ts';
 
@@ -77,22 +78,24 @@ function isEngineBound(type: string): boolean {
 /**
  * Read the cross-event references a copied record carries.
  *
- * Three fields name other events: a surface replacement's range, the surface
- * sources of a projected message, and the request header a developer message
- * announces tools from. Each one must name a record that travels too, or the
- * receiving build rejects the seed (`sourceEventSeqs must reference earlier
- * events`, `headerSeq must reference an earlier request/header`).
+ * Surface edits, tool announcements, and generated titles refer to earlier
+ * records. The copied log keeps these references only when their targets travel.
  *
  * @param event - one source event.
- * @returns the referenced seqs, whether a header is announced, and its seq.
+ * @returns the referenced seqs and payload references that need remapping.
  */
-function crossReferences(event: SessionEvent): { refs: number[]; announcement: boolean; header?: number } {
+function crossReferences(event: SessionEvent): { refs: number[]; announcement: boolean; header?: number; titleSources?: number[] } {
   const record = event as { surfaceOp?: unknown; sourceEventSeqs?: unknown; data?: unknown };
   const sources = Array.isArray(record.sourceEventSeqs) ? (record.sourceEventSeqs as number[]) : [];
   const operation = record.surfaceOp !== null && typeof record.surfaceOp === 'object'
     ? (record.surfaceOp as { startSeq?: number; endSeq?: number })
     : undefined;
   const data = record.data;
+  const type = String(event.type);
+  const titleRefs = (type === 'session/title' || type === 'session/title-llm-request')
+    ? (data as { messageSeqs?: unknown } | undefined)?.messageSeqs
+    : undefined;
+  const titleSources = Array.isArray(titleRefs) ? titleRefs as number[] : undefined;
   // The announcement only exists in a developer message, and a tool addition
   // requires its header: a malformed reference is unsatisfiable on arrival.
   const announcement = event.type === 'developer/message'
@@ -103,8 +106,9 @@ function crossReferences(event: SessionEvent): { refs: number[]; announcement: b
     ...sources,
     ...(operation === undefined ? [] : [operation.startSeq, operation.endSeq]),
     ...(header === undefined ? [] : [header]),
+    ...(titleSources ?? []),
   ].filter((value): value is number => typeof value === 'number');
-  return { refs, announcement, ...(header === undefined ? {} : { header }) };
+  return { refs, announcement, ...(header === undefined ? {} : { header }), ...(titleSources === undefined ? {} : { titleSources }) };
 }
 
 /**
@@ -121,7 +125,7 @@ function remap(event: SessionEvent, seq: number, position: Map<number, number>):
   const operation = record.surfaceOp !== null && typeof record.surfaceOp === 'object'
     ? (record.surfaceOp as { startSeq?: number; endSeq?: number })
     : undefined;
-  const { header } = crossReferences(event);
+  const { header, titleSources } = crossReferences(event);
   return {
     ...event,
     seq,
@@ -133,7 +137,13 @@ function remap(event: SessionEvent, seq: number, position: Map<number, number>):
       },
     }),
     ...(sources === undefined ? {} : { sourceEventSeqs: sources.map((value) => position.get(value)!) }),
-    ...(header === undefined ? {} : { data: { ...(record.data as object), headerSeq: position.get(header)! } }),
+    ...(header === undefined && titleSources === undefined ? {} : {
+      data: {
+        ...(record.data as object),
+        ...(header === undefined ? {} : { headerSeq: position.get(header)! }),
+        ...(titleSources === undefined ? {} : { messageSeqs: titleSources.map(value => position.get(value)!) }),
+      },
+    }),
   } as unknown as SessionEvent;
 }
 
@@ -172,6 +182,47 @@ export function transplantEvents(events: readonly SessionEvent[] = []): { events
     }
     kept = next;
   }
+}
+
+/**
+ * Reserve the first system node for a native Session seeded with ACP history.
+ * An empty head carries no instructions and lets the native prompt be logged
+ * after the inherited messages while keeping the Session readable on reopen.
+ * @param events - The contiguous retained seed before fork repair.
+ * @returns The seed with its surface head and event references aligned.
+ */
+export function ensureNativeSystemHead(events: SessionEvent[]): SessionEvent[] {
+  const index = events.findIndex(event => event.surfaceOp !== undefined);
+  const first = events[index];
+  if (first === undefined || first.type === 'system/message') return events;
+
+  const prefix = events.slice(0, index);
+  const tail = events.slice(index);
+  const turn = prefix.findLast(event => event.type === 'turn/start')?.data.turn;
+  const stepIndex = events.findIndex(event => event.type === 'step/start' && event.data.turn === turn);
+  const opening = events[stepIndex];
+  if (opening?.type !== 'step/start') throw new Error('Cannot reserve a system head without an initial step');
+  if (stepIndex > index) {
+    // ACP can log the user message before opening its first step.
+    prefix.push({ ...opening, time: first.time });
+    tail.splice(stepIndex - index, 1);
+  }
+  const head: SessionEvent<'system/message'> = {
+    type: 'system/message',
+    seq: events.length as SessionEvent['seq'],
+    time: first.time,
+    data: {
+      ...opening.data,
+      message: {
+        id: randomUUID() as SessionEvent<'system/message'>['data']['message']['id'],
+        role: 'system',
+        content: [],
+        source: { kind: 'system-prompt', sections: [] },
+      },
+    },
+    surfaceOp: 'append',
+  };
+  return transplantEvents([...prefix, head, ...tail]).events;
 }
 
 /** First-pass cap for one inherited tool result (the bulk of a working session). */
@@ -294,7 +345,15 @@ export function boundInheritance(
     selected.unshift(turn);
     total += chars;
   }
-  let retained = [...head, ...selected.flat()];
+  const droppedTurns = turns.length - selected.length;
+  const retainedTurns = selected.flat();
+  // The continuation starts its inherited turn sequence at one.
+  const resequenced = droppedTurns === 0 ? retainedTurns : retainedTurns.map(event => {
+    const data = event.data;
+    if (!data || typeof data !== 'object' || !('turn' in data) || typeof data.turn !== 'number') return event;
+    return { ...event, data: { ...data, turn: data.turn - droppedTurns } } as SessionEvent;
+  });
+  let retained = [...head, ...resequenced];
   keptChars = payloadOf(retained);
   if (keptChars > budget) {
     // A single turn is larger than the budget: cap its tool output to the floor.

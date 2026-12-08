@@ -64,9 +64,11 @@ for (const defaultPreset of ['standard', 'fixture-default']) {
     await mount('dsh-session-persistence-jsonl', { root: join(root.path, 'sessions') });
     await mount('dsh-agent-loop', { agents: [] });
     await mount('dsh-agent-preset-registry', { default: defaultPreset });
+    const sourcePreset = 'relay-source-preset';
     await ctx.plugin({
       inject: ['agentPresets'],
       async *apply(child) {
+        yield await child.agentPresets.register({ id: sourcePreset, plugins: [] });
         yield await child.agentPresets.register({
           id: defaultPreset,
           plugins: [
@@ -129,24 +131,47 @@ for (const defaultPreset of ['standard', 'fixture-default']) {
     ctx.on('agent/created', ({ agent }) => {
       presetsAtPublication.set(agent.id, ctx.agentPresets.composedPreset(agent.ctx));
     });
-    for (const withHistory of [false, true]) {
-      await t.test(withHistory ? 'ACP with history' : 'blank ACP', async () => {
+    for (const scenario of ['blank ACP', 'ACP with history', 'ACP with an inherited preset selection', 'ACP over the history budget']) {
+      await t.test(scenario, async t => {
+        const withHistory = scenario !== 'blank ACP';
+        const withSourcePreset = scenario === 'ACP with an inherited preset selection';
+        const overBudget = scenario === 'ACP over the history budget';
         const { agent: source } = await api.createSession({ cwd: root.path, reusable: () => false });
         await workspace.attachSession(source.id);
         for (const [type, data] of policies) source.session.append(type, data);
+        if (withSourcePreset) {
+          await ctx.agentPresets.select(source, sourcePreset);
+          await send(source, 'native history before ACP');
+        }
         const { sessionId } = await acp.selectModel(source, { provider: 'acp:copilot', model: 'claude-live' });
         const external = ctx.agents.get(sessionId);
         assert.equal(ctx.agents.executionOf(external.session), 'acp');
         await acp.warmups.get(sessionId);
+        if (overBudget) {
+          for (let turn = 1; turn <= 7; turn++) await send(external, `Synthetic turn ${turn}: ${'x'.repeat(31_000)}`);
+        }
         if (withHistory) {
           await send(external, 'environment');
-          assert(external.session.snapshotEvents().some(event => event.type === 'assistant/message'));
+          const history = external.session.snapshotEvents();
+          assert(history.some(event => event.type === 'assistant/message'));
+          const prompt = history.findLast(event => event.type === 'user/message' && event.data.source.kind === 'user');
+          assert(prompt);
+          external.session.append('session/title', { title: 'Environment', messageSeqs: [prompt.seq], source: { kind: 'fallback' } });
         }
+        const sourceSelections = external.session.snapshotEvents().filter(event => event.type === 'agent-preset/selected');
+        assert.equal(sourceSelections.length, withSourcePreset ? 1 : 0);
+        if (withSourcePreset) assert.equal(sourceSelections[0].data.agentPreset, sourcePreset);
         const switched = await acp.selectModel(external, route);
         assert.deepEqual(switched.selected, route);
         const agent = ctx.agents.get(switched.sessionId);
         const { header } = agent.session;
         const events = agent.session.snapshotEvents();
+        if (overBudget) {
+          const inheritedTurns = events.filter(event => event.type === 'turn/start').map(event => event.data.turn);
+          assert.equal(external.session.snapshotEvents().filter(event => event.type === 'turn/start').length, 8);
+          assert(inheritedTurns.length > 0 && inheritedTurns.length < 8, 'the relay dropped older turns');
+          assert.deepEqual(inheritedTurns, inheritedTurns.map((_, index) => index + 1));
+        }
         const { tools, call } = await firstRequest(agent);
         assert.deepEqual(tools, baseline);
         assert.equal(header.agentPreset, defaultPreset);
@@ -162,7 +187,19 @@ for (const defaultPreset of ['standard', 'fixture-default']) {
         for (const [type, data] of policies) assert.deepEqual(events.findLast(event => event.type === type)?.data, data);
         assert.deepEqual(events.findLast(event => event.type === 'model/selection')?.data, route);
         assert.equal(call.messages.some(message => message.role === 'user' && message.content.some(block => block.text === 'environment')), withHistory);
-        t.diagnostic(`${withHistory ? 'history' : 'blank'}: ${tools.length} tools match native, preset=${header.agentPreset}`);
+        const created = acp.handles.get(agent.id);
+        assert(created);
+        await created.dispose();
+        assert.equal(ctx.agents.get(agent.id), undefined);
+        const reopened = await api.resolveAgent(agent.id);
+        assert(!('error' in reopened), reopened.error?.message);
+        assert.equal(ctx.agentPresets.presetForSession(reopened.agent.session), defaultPreset);
+        assert.equal(ctx.agentPresets.composedPreset(reopened.agent.ctx), defaultPreset);
+        const before = adapter.calls.length;
+        await send(reopened.agent, 'after reopening');
+        assert.equal(adapter.calls.length, before + 1);
+        assert.deepEqual((adapter.calls.at(-1).tools ?? []).map(tool => tool.name).sort(), baseline);
+        t.diagnostic(`${tools.length} tools match native before and after reopening, preset=${header.agentPreset}`);
       });
     }
   });
