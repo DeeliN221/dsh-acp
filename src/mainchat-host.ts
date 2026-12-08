@@ -1,5 +1,6 @@
 import { Service } from '@deepseek-ai/cordis';
 import type { Context } from '@deepseek-ai/cordis';
+import { installModelSelection } from '@deepseek-ai/dsh-agent';
 import { appendPluginRecord } from '@deepseek-ai/dsh-session';
 import { buildForkSeed } from '@deepseek-ai/dsh-session';
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
@@ -127,16 +128,21 @@ interface AgentsService {
   get(sessionId: string): HostAgent | undefined;
   create(options: {
     sessionId: string;
-    meta: { cwd: string; parentSession?: string; isSeeded: boolean };
+    meta: { cwd: string; parentSession?: string; isSeeded: boolean; agentPreset?: string };
     inheritedEventCount: number;
     seed: SessionEvent[];
     agentOptions: Record<string, unknown>;
-    setup?: (ctx: unknown, external: { session: HostSession }) => void | Promise<void>;
+    setup?: (ctx: Context, agent: { session: HostSession }) => void | Promise<void>;
   }): Promise<CreatedAgent>;
   resume?(options: {
     resumeSessionId: string;
     agentOptions: Record<string, unknown>;
   }): Promise<CreatedAgent>;
+}
+
+interface AgentPresetRegistry {
+  resolve(presetId?: string): Promise<{ id: string }>;
+  mount(agentCtx: Context, presetId: string): Promise<{ id: string }>;
 }
 
 interface ApprovalService { request(request: unknown): Promise<unknown> }
@@ -913,15 +919,25 @@ export class MainChatAcp extends Service {
     const inherited = await this.inheritedSeed(agent, { bound: true });
     let created: CreatedAgent | undefined;
     try {
+      // Like a newly created native Session, use the deployment's current default.
+      const presets = this.host.get('agentPresets') as AgentPresetRegistry | undefined;
+      const preset = await presets?.resolve();
       created = await this.host.agents.create({
         sessionId,
-        meta: inherited.isSeeded ? { cwd, parentSession: agent.id, isSeeded: true } : { cwd, isSeeded: false },
+        meta: {
+          cwd,
+          isSeeded: inherited.isSeeded,
+          ...(inherited.isSeeded ? { parentSession: agent.id } : {}),
+          ...(preset === undefined ? {} : { agentPreset: preset.id }),
+        },
         inheritedEventCount: inherited.length,
         seed: inherited.seed,
         agentOptions: { provider: request.provider, model: request.model, ...(request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort }) },
-        setup: async (_ctx, external) => {
-          for (const ev of inherited.setupEvents) external.session.append(ev.type, ev.data);
-          external.session.append('model/selection', { provider: request.provider, model: request.model, ...(request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort }) });
+        setup: async (agentCtx, native) => {
+          for (const ev of inherited.setupEvents) native.session.append(ev.type, ev.data);
+          native.session.append('model/selection', { provider: request.provider, model: request.model, ...(request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort }) });
+          installModelSelection(agentCtx);
+          if (presets && preset) await presets.mount(agentCtx, preset.id);
         },
       });
       this.handles.set(sessionId, created);

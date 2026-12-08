@@ -28,7 +28,7 @@ async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=fals
  const root=await mkdtemp(join(tmpdir(),'acp-host-lifecycle-')),home=join(root,'home'),cwd=join(root,'cwd');await mkdir(home);await mkdir(cwd);
  const callbacks=new Map(),effects=[],agents=new Map(),createdInputs=[],archivedIds=[];let provider,refreshes=0;
  const workspace={sessionIds:['native'],async attachSession(id){if(attachFails)throw Error('attach failed');this.sessionIds.push(id);}};
- const ctx={logger:{error(){}},effect(fn){effects.push(fn());},on(name,fn){callbacks.set(name,fn);return()=>callbacks.delete(name);},emit(name){if(name==='external-agents/catalog-updated'){refreshes++;if(refreshes<5)queueMicrotask(()=>host.catalog());}},
+ const ctx={get(){return undefined;},logger:{error(){}},effect(fn){effects.push(fn());},on(name,fn){callbacks.set(name,fn);return()=>callbacks.delete(name);},emit(name){if(name==='external-agents/catalog-updated'){refreshes++;if(refreshes<5)queueMicrotask(()=>host.catalog());}},
  sessionProjections:{async register(){return {stateOf:()=>({approval:null,sandbox:null})};}},llm:{register(){return ()=>{};}},workspaceRegistry:{list:()=>[workspace],archivedSessionIds:archivedIds},agents:{executionOf:()=> 'acp',get:id=>agents.get(id)?.agent,registerDriver(_name,p){provider=p;return()=>{};},async create(input){
   createdInputs.push(input);
   const inboxState={'next-turn':[],'next-step':[]};
