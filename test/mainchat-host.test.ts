@@ -27,7 +27,7 @@ interface FixtureAgent{id:string;status:string;session:FixtureSession}
 interface NativeModelRequest { provider: string; model: string; reasoningEffort?: string }
 interface NativeCreateRequest { sessionId?: string; workspaceId?: string; cwd?: string }
 const nativeModel = { provider: 'native-official', model: 'deepseek-v4-pro' };
-async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=false,refuseXhigh=false,discoveryIdleMs=undefined,catalogTtlMs=undefined,closeDiscoveryAfterRead=undefined,evictIdle=undefined,blankSessionIdleMs=undefined,sessionIdleMs=undefined,publishFlushMs=0}={}){
+async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=false,refuseXhigh=false,discoveryIdleMs=undefined,catalogTtlMs=undefined,closeDiscoveryAfterRead=undefined,evictIdle=undefined,blankSessionIdleMs=undefined,sessionIdleMs=undefined,publishFlushMs=0,hostPluginRecords=true}={}){
  const root=await mkdtemp(join(tmpdir(),'acp-host-lifecycle-')),home=join(root,'home'),cwd=join(root,'cwd');await mkdir(home);await mkdir(cwd);
  const callbacks=new Map(),effects=[],agents=new Map(),createdInputs=[],archivedIds=[];let provider,refreshes=0;
  const workspace={id:'workspace-1',sessionIds:['native'],async attachSession(id){if(attachFails)throw Error('attach failed');this.sessionIds.push(id);}};
@@ -43,6 +43,7 @@ async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=fals
      const session = {
        header: { cwd: request.cwd ?? cwd },
        append(type: string, data: unknown) { events.push({ type, data }); },
+       ...(hostPluginRecords ? { appendPluginRecord(type: string, data: unknown) { events.push({ type, data }); } } : {}),
      };
      const agent = { id: sessionId, status: 'idle', session, inject(message) { injected.push(message); } };
      nativeSessions.add(session);
@@ -72,7 +73,9 @@ async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=fals
  sessionProjections:{async register(){return {stateOf:()=>({approval:null,sandbox:null})};}},llm,workspaceRegistry:{list:()=>[workspace],archivedSessionIds:archivedIds,archiveSession:archive},agents:{executionOf:session=>nativeSessions.has(session)?undefined:'acp',get:id=>agents.get(id)?.agent,registerDriver(_name,p){provider=p;return()=>{};},async create(input){
   createdInputs.push(input);
   const inboxState={'next-turn':[],'next-step':[]};
-  const session={header:input.meta,events:[],append(type,data){const event={type,data,seq:session.events.length+1,time:Date.now()};session.events.push(event);if(type==='agent/inbox/spliced')inboxState[data.target]=inboxState[data.target].toSpliced(data.start,data.removedCount??0,...structuredClone(data.inserted));return event;}};
+  const session={header:input.meta,events:[],append(type,data){const event={type,data,seq:session.events.length+1,time:Date.now()};session.events.push(event);if(type==='agent/inbox/spliced')inboxState[data.target]=inboxState[data.target].toSpliced(data.start,data.removedCount??0,...structuredClone(data.inserted));return event;},
+    ...(hostPluginRecords ? { appendPluginRecord(type: string, data: unknown) { return this.append(type, data); } } : {}),
+  };
   const driver=provider.create({ctx,runtime:{createScope:()=>({ctx,dispose:async()=>{}}),agentEvents:()=>({emit(){}})},id:input.sessionId,options:input.agentOptions,session,projections:{inbox:()=>inboxState,modelSelection:()=>({})},lastTurn:0});
   let disposal;const handle={agent:driver,events:session.events,dispose(){return disposal??=(async()=>{driver.cancel({kind:'disposed'});await driver.whenIdle();await driver.scope.dispose();agents.delete(input.sessionId);})();}};
   agents.set(input.sessionId,handle);await input.setup?.(ctx,driver);return handle;
@@ -169,7 +172,7 @@ test('switching from ACP creates an ordinary native Session in the same workspac
   assert.ok(!h.host.handles.has(targetId));
   assert.ok(h.host.handles.has(sessionId));
   const target = h.agents.get(targetId);
-  assert.deepEqual(target.events, [], 'no source events are replayed onto the native Session');
+  assert.deepEqual(target.events, [{ type: 'plugin:acp/relay', data: { sourceSessionId: sessionId } }]);
   assert.deepEqual(sourceEvents, originalEvents);
   assert.equal(target.injected.length, 1);
   const [message] = target.injected;
@@ -198,7 +201,7 @@ test('an oversized subscription history is bounded on a native continuation and 
   agent.session.snapshotEvents = () => events;
   const { sessionId: targetId } = await h.host.selectModel(agent, nativeModel);
   const { events: targetEvents, injected } = h.agents.get(targetId);
-  assert.deepEqual(targetEvents, []);
+  assert.deepEqual(targetEvents, [{ type: 'plugin:acp/relay', data: { sourceSessionId: sessionId } }]);
   assert.equal(injected.length, 1);
   const digest = injected[0].content[0].text;
   assert.match(digest, /^【会话续跑交接摘要】/);
@@ -246,6 +249,7 @@ test('a blank Session continues without an inherited banner or a native handoff'
   assert.equal(toAcp.inheritedEventCount, 0);
   assert.deepEqual(toAcp.seed, []);
   const acpEvents = h.agents.get(first.sessionId).events;
+  assert.equal(acpEvents.find(e => e.type === 'plugin:acp/session-bound')?.data.sourceSessionId, h.native.id);
   assert.ok(!acpEvents.some(e => e.type === 'session/end-seed'), 'no inherited divider marker on blank session');
   assert.deepEqual(
     acpEvents.filter(e => ['permission/preset', 'sandbox/mode', 'approval/policy'].includes(e.type)).map(e => e.type),
@@ -264,7 +268,7 @@ test('a blank Session continues without an inherited banner or a native handoff'
   assert.deepEqual(h.nativeCreates, [{ sessionId: targetId, cwd: h.cwd }]);
   assert.deepEqual(h.nativeSelections, [{ sessionId: targetId, ...nativeModel }]);
   const target = h.agents.get(targetId);
-  assert.deepEqual(target.events, [], 'source setup policies are not replayed to native');
+  assert.deepEqual(target.events, [{ type: 'plugin:acp/relay', data: { sourceSessionId: first.sessionId } }]);
   assert.deepEqual(target.injected, []);
 });
 
@@ -457,8 +461,21 @@ test('a switch that changes nothing but the tier reports the tier, not the subsc
   await assert.rejects(() => h.host.selectModel(agent, { provider: 'acp:copilot', model: current, reasoningEffort: 'xhigh' }), /思考档位/);
 });
 
-test('a foreign plugin-record copy cannot fail the cross-engine model switch', async t => {
+test('the owning Host records both relay directions when the peer helper rejects the Session', async t => {
   const h = await setup(t); await h.host.catalog();
+  const stub = await import('./mainchat-core-stub.ts');
+  stub.failPluginRecords(new TypeError('Receiver must be an instance of class Session'));
+  try {
+    const { sessionId } = await h.select();
+    const { agent, events } = h.agents.get(sessionId);
+    assert.equal(events.find(event => event.type === 'plugin:acp/session-bound').data.sourceSessionId, h.native.id);
+    const { sessionId: nativeId } = await h.host.selectModel(agent, nativeModel);
+    assert.deepEqual(h.agents.get(nativeId).events, [{ type: 'plugin:acp/relay', data: { sourceSessionId: sessionId } }]);
+  } finally { stub.failPluginRecords(null); }
+});
+
+test('an older Host reports a peer-copy failure while completing the model switch', async t => {
+  const h = await setup(t, { hostPluginRecords: false }); await h.host.catalog();
   // Exactly what the live deployment produced: the plugin resolved a stale core
   // copy, so appendPluginRecord rejected the Host's own Session instance.
   const stub = await import('./mainchat-core-stub.ts');

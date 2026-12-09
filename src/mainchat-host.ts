@@ -85,6 +85,7 @@ interface ModelSelection {
 interface HostSession {
   header: { cwd?: string; isSeeded?: boolean };
   append(type: string, data: unknown, options?: unknown): unknown;
+  appendPluginRecord?(type: `plugin:${string}`, data: unknown): unknown;
   eventAt?(seq: number): SessionEvent | undefined;
   snapshotEvents?(): readonly SessionEvent[];
 }
@@ -940,6 +941,7 @@ export class MainChatAcp extends Service {
         native.inject(notice.message);
       }
       const { selected } = await controller.selectModel({ ...selection, sessionId });
+      this.recordPluginRecord(native.session, 'plugin:acp/relay', { sourceSessionId: agent.id });
       if (notice) this.recordDiagnostic('continue-on-native', { ...notice.diagnostic, targetSessionId: sessionId });
 
       const prevBinding = this.bindings.get(agent.id);
@@ -961,16 +963,15 @@ export class MainChatAcp extends Service {
   /**
    * Append one ACP bookkeeping record through the Host Session it belongs to.
    *
-   * A plugin package ships its own peer dependencies, so `appendPluginRecord`
-   * may come from a different @deepseek-ai/dsh-session copy than the one that
-   * built this Session. That copy reaches a private method of its own class and
-   * rejects the Host instance outright ("Receiver must be an instance of class
-   * Session"). Such a record describes state; it is never the state itself, so a
-   * copy mismatch drops the record and records the reason once.
+   * Prefer the Host's own method so a separate peer copy cannot reject its Session.
+   * Older Hosts use the library helper and report a copy mismatch once.
    */
-  recordPluginRecord(session: HostSession, type: string, data: unknown): unknown {
+  recordPluginRecord(session: HostSession, type: `plugin:${string}`, data: unknown): unknown {
     const append = appendPluginRecord as unknown as (target: unknown, eventType: string, payload: unknown) => unknown;
-    try { return append(session, type, data); }
+    try {
+      if (session.appendPluginRecord) return session.appendPluginRecord(type, data);
+      return append(session, type, data);
+    }
     catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error));
       if (!this.pluginRecordFailure) { this.pluginRecordFailure = failure; void this.recordFailure('plugin-record', failure); }
@@ -1116,7 +1117,7 @@ export class MainChatAcp extends Service {
             userId: this.identity.userId,
             device: this.identity.device,
             cwd,
-            ...(inherited.isSeeded ? { sourceSessionId: agent.id } : {}),
+            sourceSessionId: agent.id,
             recovery: 'resumable',
           });
           external.session.append('execution/model-confirmed', selected);
