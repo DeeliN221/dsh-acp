@@ -869,6 +869,20 @@ test('restoreInterrupted returns the interrupted claim to the durable queue', ()
   h.driver.inbox.restoreInterrupted();
   assert.equal(h.driver.inbox.nextTurn.length, 1);
 });
+test('a live ACP binding sends inherited history to the manager on its first turn', async () => {
+  const h = harness({ state: 'idle' });
+  h.events.push({ type: 'user/message', data: message('source prompt') });
+  h.events.push({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'SOURCE ANSWER' }] } } });
+  const inherited = h.events.length;
+  Object.assign(h.session, { header: { isSeeded: true }, ownEvents: () => h.events.slice(inherited) });
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('first ACP prompt')); await checkpoint();
+  assert.match(h.calls.find(call => call.text).options.continuation, /SOURCE ANSWER/);
+  h.terminal(); await h.driver.whenIdle();
+  h.driver.followup(message('second ACP prompt')); await checkpoint();
+  assert.equal(h.calls.filter(call => call.text).at(-1).options.continuation, undefined);
+  h.terminal(); await h.driver.whenIdle();
+});
 test('a recovered binding hands a bounded handoff digest to the first prompt', async () => {
   const h = harness({ state: 'suspended' });
   // Prior visible history, as a recovered Session log carries it.

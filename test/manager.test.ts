@@ -20,7 +20,7 @@ test('a recovered session reopens instead of turning read-only',async t=>{const 
  assert.deepEqual(restored.snapshot(s.id).events.filter(e=>['session_resumed','history_injected'].includes(e.type)).map(e=>e.type),['session_resumed','history_injected']);});
 test('an engine that declares loadSession reuses the same upstream session id',async t=>{const m=await setup(t,{args:[fixture,'--load-session']});const s=await m.create();await m.prompt(s.id,'hello');await m.get(s.id).work;await m.close();
  const restored=await reopen(t,m,[fixture,'--load-session']);
- const receipt=await restored.prompt(s.id,'continue after restart');await restored.get(s.id).work;
+ const receipt=await restored.prompt(s.id,'continue after restart',{continuation:'HISTORY MARKER'});await restored.get(s.id).work;
  assert.equal(receipt.resumed,'load');assert.equal(receipt.acpSessionId,s.acpSessionId);
  assert.deepEqual(restored.snapshot(s.id).events.filter(e=>e.type==='session_resumed').map(e=>e.data),[{via:'load',sessionId:s.acpSessionId}]);
  // The engine kept its own context: a load must never re-inject a handoff preamble.
@@ -110,3 +110,18 @@ test('process group termination reaps grandchild subprocesses on suspend and clo
   m.suspendSession(s.id,'test_reap');
   await until(()=>{try{process.kill(gcPid,0);return false;}catch{return true;}});
 });
+
+for (const restart of [false, true]) {
+  test(`a prewarmed blank conversation consumes the preamble once (reopened: ${restart})`, async t => {
+    const first = await setup(t, {args:[fixture,'--load-session']});
+    const session = await first.createDeferred();
+    await first.resume(session.id);
+    if (restart) await first.close();
+    const manager = restart ? await reopen(t, first, [fixture,'--load-session']) : first;
+    await manager.prompt(session.id, 'first prompt', {continuation:'HISTORY MARKER'});
+    await manager.get(session.id).work;
+    await manager.prompt(session.id, 'second prompt', {continuation:'HISTORY MARKER'});
+    await manager.get(session.id).work;
+    assert.equal(manager.snapshot(session.id).events.filter(e => e.type === 'history_injected').length, 1);
+  });
+}

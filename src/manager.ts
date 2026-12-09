@@ -116,6 +116,8 @@ export interface Session {
   lastActiveAt?: number;
   /** Whether this session has ever executed a user prompt turn. */
   hasTurns?: boolean;
+  /** This upstream conversation has yet to receive its first prompt. */
+  freshContext?: boolean;
   /** Pinned sessions (e.g. discovery probes) are excluded from regular idle eviction. */
   pinned?: boolean;
   idleTimer?: NodeJS.Timeout | null;
@@ -454,10 +456,13 @@ export class CopilotManager {
         // the next prompt can `session/load` (or rebuild) the same conversation.
         if (e.type === 'session_created') this.sessions.set(e.id, { ...e.data, id: e.id, state: 'suspended', events: [], seq: 0, turn: null, hasTurns: false });
         const s = this.sessions.get(e.id); if (s) { s.events.push(e); s.seq = Math.max(s.seq, e.seq);
-          if (e.type === 'session_ready') { s.acpSessionId = e.data.sessionId; s.models = e.data.models; applyConfig(s,e.data.configOptions); }
+          if (e.type === 'session_ready') { s.freshContext = true; s.acpSessionId = e.data.sessionId; s.models = e.data.models; applyConfig(s,e.data.configOptions); }
           if (e.type === 'initialized') s.initialize = e.data as unknown as InitializeResponse;
-          if (e.type === 'session_resumed' && typeof e.data.sessionId === 'string') s.acpSessionId = e.data.sessionId;
-          if (e.type === 'user_message' || e.type === 'turn_finished') s.hasTurns = true;
+          if (e.type === 'session_resumed' && typeof e.data.sessionId === 'string') {
+            s.acpSessionId = e.data.sessionId;
+            if (e.data.via === 'new') s.freshContext = true;
+          }
+          if (e.type === 'user_message' || e.type === 'turn_finished') { s.hasTurns = true; s.freshContext = false; }
           if(e.type==='session_update')applyUpdate(s,e.data as SessionUpdate); }
       }
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
@@ -521,7 +526,7 @@ export class CopilotManager {
       await this.wire(session, cwd);
       const result = await session.connection!.agent.request('session/new',{cwd,mcpServers:[]},this.requestOptions()) as NewSessionResult;
       if(session.dead || this.disposed) throw new Error('Session closed during session/new');
-      session.acpSessionId = result.sessionId; session.models = result.models; applyConfig(session,result.configOptions); session.state = 'idle'; this.emit(session,'session_ready',result);
+      session.freshContext = true; session.acpSessionId = result.sessionId; session.models = result.models; applyConfig(session,result.configOptions); session.state = 'idle'; this.emit(session,'session_ready',result);
       for(const notification of session.startupUpdates)if(notification.sessionId===session.acpSessionId){applyUpdate(session,notification.update);this.emit(session,'session_update',notification.update);}
       session.startupUpdates=[];
       this.scheduleIdleReap(session);
@@ -639,7 +644,7 @@ export class CopilotManager {
         s.replay = false;
         const created = await s.connection!.agent.request('session/new', {cwd, mcpServers: []}, this.requestOptions(this.resumeTimeoutMs)) as NewSessionResult;
         if (s.dead || this.disposed) throw new Error('Session closed during session/new');
-        s.acpSessionId = created.sessionId; s.models = created.models; applyConfig(s, created.configOptions);
+        s.freshContext = true; s.acpSessionId = created.sessionId; s.models = created.models; applyConfig(s, created.configOptions);
         for(const notification of s.startupUpdates ?? [])if(notification.sessionId===s.acpSessionId){applyUpdate(s,notification.update);this.emit(s,'session_update',notification.update);}
         s.startupUpdates = [];
         // A fresh engine session starts on the engine's own default model; the
@@ -734,15 +739,17 @@ export class CopilotManager {
     this.clearIdleTimer(s);
     // A suspended or disconnected session is recoverable, not archived: rebuild
     // the external side here so the DSH session keeps accepting messages.
-    let resumed: 'load' | 'new' | undefined, blocks: ContentBlock[] = prompt;
+    let resumed: 'load' | 'new' | undefined;
+    const previous = s.acpSessionId ?? null;
     if (s.state !== 'idle' || s.dead || !s.connection || !s.process) {
-      const previous = s.acpSessionId ?? null;
       resumed = await this.resume(id, {...(modelId === undefined ? {} : {modelId}), ...(reasoningEffort === undefined ? {} : {reasoningEffort})});
-      if (resumed === 'new' && continuation) {
-        blocks = [{type:'text', text: continuation}, ...prompt];
-        this.emit(s,'history_injected',{chars: continuation.length, previous});
-      }
     }
+    // Warm-up can create a conversation before a prompt is admitted. The
+    // first request still owns its preamble, even on an already live CLI.
+    const preamble = s.freshContext ? continuation : undefined;
+    const blocks: ContentBlock[] = preamble ? [{type:'text', text:preamble}, ...prompt] : prompt;
+    s.freshContext = false;
+    if (preamble) this.emit(s,'history_injected',{chars:preamble.length, previous});
     this.clearIdleTimer(s);
     s.hasTurns = true;
     s.lastActiveAt = Date.now();

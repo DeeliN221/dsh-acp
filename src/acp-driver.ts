@@ -264,6 +264,7 @@ export interface AcpAppendedEvent<K extends keyof AcpAppendableEventMap> {
 
 /** The Session surface this driver uses; the Host passes its own Session instance. */
 export interface AcpSessionPort {
+  readonly header?: { readonly isSeeded?: boolean };
   append<K extends keyof AcpAppendableEventMap>(type: K, data: AcpAppendableEventMap[K], opts?: SurfaceIntent): AcpAppendedEvent<K>;
   snapshotEvents?(fromSeq?: number, toSeqExclusive?: number): readonly SessionEvent[];
   ownEvents?(): readonly SessionEvent[];
@@ -1351,11 +1352,12 @@ export class AcpAgentDriver {
    * This method never throws: a failed digest degrades to a minimal notice and
    * a diagnostic, because no relay may make the Session unusable.
    *
+   * @param includeEngineContext - replay workspace context when normal first-turn gathering has skipped it.
    * @returns the handoff text and its stats, or undefined when nothing applies.
    */
-  async continuationHandoff(): Promise<AcpContinuation | undefined> {
+  async continuationHandoff(includeEngineContext = true): Promise<AcpContinuation | undefined> {
     try {
-      return await this.buildContinuationHandoff();
+      return await this.buildContinuationHandoff(includeEngineContext);
     } catch (error) {
       const message = diagnosticMessage(error);
       this.noteContinuation('continuation-failed', { message });
@@ -1368,8 +1370,8 @@ export class AcpAgentDriver {
     }
   }
   /** Build the bounded digest, the exported transcript pointer and the leading context. */
-  private async buildContinuationHandoff(): Promise<AcpContinuation | undefined> {
-    const context = this.replayEngineContext().map(entry => promptText(entry)).filter(text => text.trim());
+  private async buildContinuationHandoff(includeEngineContext: boolean): Promise<AcpContinuation | undefined> {
+    const context = includeEngineContext ? this.replayEngineContext().map(entry => promptText(entry)).filter(text => text.trim()) : [];
     const events = this.session.snapshotEvents?.() ?? this.session.ownEvents?.() ?? [];
     const messages = handoffMessages(events as readonly { readonly type?: unknown; readonly data?: unknown }[]);
     if (!messages.length && !context.length) return undefined;
@@ -1502,19 +1504,17 @@ export class AcpAgentDriver {
       // The prompt is the injection boundary: ACP has no mid-turn channel, so
       // queued Host context and pre-step contributions merge in front of it.
       const context = await this.gatherContext(message, turn, signal, selection);
-      // Rebuilt engine sessions start empty; replay the visible history once
-      // only when this engine session previously completed turns, and always
-      // re-apply the confirmed model/effort whenever reconnecting or warming.
       const bindingStale = this.bindingIsStale();
       if (!bindingStale) this.observedLive = true;
       else if (this.observedLive) { this.staleResume = true; this.observedLive = false; }
       const needsResume = this.staleResume;
-      // Rebuilt engine sessions start empty; hand them a bounded digest of what
-      // happened instead of the transcript, and only when this engine session
-      // already completed turns. The digest never throws.
+      // A new engine also needs the source history on its first turn. The
+      // manager decides whether to send it, including after background warm-up.
+      const hasEngineTurns = this.engineHasTurns();
+      const hasInheritedHistory = this.session.header?.isSeeded === true;
       let continuation: AcpContinuation | undefined;
-      if (needsResume && this.engineHasTurns()) {
-        continuation = await this.continuationHandoff();
+      if (hasEngineTurns ? needsResume : hasInheritedHistory) {
+        continuation = await this.continuationHandoff(hasEngineTurns);
         if (continuation) {
           this.noteContinuation('continuation-summary', {
             turn,
