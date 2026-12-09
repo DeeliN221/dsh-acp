@@ -1,6 +1,7 @@
 import { Service } from '@deepseek-ai/cordis';
 import type { Context } from '@deepseek-ai/cordis';
-import { appendPluginRecord, buildForkSeed } from '@deepseek-ai/dsh-session';
+import * as sessionRuntime from '@deepseek-ai/dsh-session';
+import { buildForkSeed } from '@deepseek-ai/dsh-session';
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import { transplantEvents, hasConversationHistory, extractSetupEvents } from './history.ts';
 import {
@@ -967,10 +968,10 @@ export class MainChatAcp extends Service {
    * Older Hosts use the library helper and report a copy mismatch once.
    */
   recordPluginRecord(session: HostSession, type: `plugin:${string}`, data: unknown): unknown {
-    const append = appendPluginRecord as unknown as (target: unknown, eventType: string, payload: unknown) => unknown;
     try {
       if (session.appendPluginRecord) return session.appendPluginRecord(type, data);
-      return append(session, type, data);
+      const append: unknown = Reflect.get(sessionRuntime, 'appendPluginRecord');
+      return typeof append === 'function' ? append(session, type, data) : undefined;
     }
     catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error));
