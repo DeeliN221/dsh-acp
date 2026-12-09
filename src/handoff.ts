@@ -19,22 +19,14 @@ import { join } from 'node:path';
  * artifact paths, pending items, next step) instead of summarizing prose.
  */
 
+/** Identifies native handoffs in the persisted context inbox. */
+export const NATIVE_HANDOFF_HEADER = '【会话续跑交接摘要】当前会话已切回原生模型。'
 /** Hard budget for the model-facing handoff digest injected into a relay. */
 export const HANDOFF_SUMMARY_MAX_CHARS = 6000
 /** Bound for one digest section, so one verbose section cannot crowd out the rest. */
 export const HANDOFF_SECTION_MAX_CHARS = 1200
 /** Bound for the plaintext transcript written beside a digest (the on-demand read target). */
 export const HANDOFF_TRANSCRIPT_MAX_CHARS = 2_000_000
-/**
- * Hard budget for the conversation payload one cross-engine relay may inherit.
- *
- * A native Session sends its whole log to the model on every turn, so an
- * unbounded inherited prefix is a first-request failure waiting for a large
- * conversation. ~200 k characters is roughly 50 k tokens, which leaves room for
- * the system prompt, tool schema and the new turn on the smallest windows in
- * use; the rest stays in the source Session and the exported transcript.
- */
-export const RELAY_INHERIT_MAX_CHARS = 200_000
 /** Context kinds that are produced context, never conversation: they are replayed separately. */
 const CONTEXT_MESSAGE_KINDS: ReadonlySet<string> = new Set(['agent-instructions', 'skill-catalog', 'handoff'])
 
@@ -78,7 +70,9 @@ export interface HandoffOptions {
   readonly sourceSessionId?: string
   /** Hard budget override (tests use a small one). */
   readonly budget?: number
-  /** Extra one-line note, e.g. what a bound dropped before the digest was built. */
+  /** Destination kind when the digest is for a new native Session. */
+  readonly target?: 'native'
+  /** Extra one-line note for the source record. */
   readonly note?: string
 }
 
@@ -171,39 +165,6 @@ export function transcriptEntries(
   return entries
 }
 
-/** Characters the receiving model would see for one relayed event. */
-export function relayedPayloadChars(event: { readonly type?: unknown; readonly data?: unknown }): number {
-  const data = event?.data as
-    | { readonly arguments?: unknown; readonly message?: unknown; readonly content?: unknown }
-    | undefined
-  switch (event?.type) {
-    case 'user/message':
-      return messageText(data).length
-    case 'assistant/message':
-      return messageText(data?.message).length
-    case 'tool/call': {
-      const args = data?.arguments
-      if (typeof args === 'string') return args.length
-      try {
-        return args === undefined ? 0 : JSON.stringify(args).length
-      } catch {
-        return 0
-      }
-    }
-    case 'tool/result':
-      return messageText(data?.message).length
-    default:
-      return 0
-  }
-}
-
-/** Sum of what a model would see if these events were sent as one conversation. */
-export function relayedPayloadSize(events: readonly { readonly type?: unknown; readonly data?: unknown }[]): number {
-  let total = 0
-  for (const event of events) total += relayedPayloadChars(event)
-  return total
-}
-
 /** Absolute paths mentioned in tool arguments, newest last and deduplicated. */
 export function artifactPaths(
   events: readonly { readonly type?: unknown; readonly data?: unknown }[] = [],
@@ -286,11 +247,12 @@ export function buildHandoffDigest(
   const first = users[0]
   const last = users[users.length - 1]
   const finalAssistant = messages.filter(message => message.role === 'assistant').at(-1)
-  const header =
-    '【会话续跑交接摘要】外部 CLI 进程已重建，原引擎上下文不可用。以下是从本 DSH 会话记录提取的交接信息（不是原文对话），' +
-    '请视为已经发生的上下文，直接接续回答，不要复述本摘要。'
+  const intro = options.target === 'native'
+    ? `${NATIVE_HANDOFF_HEADER}以下是来源 ACP 会话的交接信息。`
+    : '【会话续跑交接摘要】外部 CLI 进程已重建，原引擎上下文不可用。以下是从本 DSH 会话记录提取的交接信息（不是原文对话），'
+  const header = `${intro}请视为已经发生的上下文，直接接续回答，不要复述本摘要。`
   const pointerLine = options.pointer === undefined
-    ? '- 完整原文：保留在本 DSH 会话记录中'
+    ? `- 完整原文：保留在${options.target === 'native' ? '来源' : '本'} DSH 会话记录中`
     : `- 完整原文（需要时按需读取）：${options.pointer}`
   const recordLine = `- 来源会话：${options.sourceSessionId ?? '本会话'}；可见消息 ${messages.length} 条 / ${sourceChars} 字符`
   const done: { readonly title: string; readonly body: string }[] = []

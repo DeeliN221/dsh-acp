@@ -2,7 +2,6 @@ export class Service { static init=Symbol('init'); declare ctx: unknown; constru
 export class LlmAdapter {}
 export const createScope=ctx=>({ctx,dispose:async()=>{}});
 export const agentEvents=()=>({emit(){}});
-export const installModelSelection=()=>{};
 // The Host appends through whichever @deepseek-ai/dsh-session copy the plugin
 // resolved; `failPluginRecords` reproduces the cross-copy receiver rejection.
 let pluginRecordFailure=null;

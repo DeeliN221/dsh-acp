@@ -1,13 +1,10 @@
 import { Service } from '@deepseek-ai/cordis';
 import type { Context } from '@deepseek-ai/cordis';
-import { installModelSelection } from '@deepseek-ai/dsh-agent';
-import { appendPluginRecord } from '@deepseek-ai/dsh-session';
-import { buildForkSeed } from '@deepseek-ai/dsh-session';
+import { appendPluginRecord, buildForkSeed } from '@deepseek-ai/dsh-session';
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
-import { transplantEvents, hasConversationHistory, extractSetupEvents, boundInheritance, ensureNativeSystemHead } from './history.ts';
-import type { BoundedInheritance } from './history.ts';
+import { transplantEvents, hasConversationHistory, extractSetupEvents } from './history.ts';
 import {
-  RELAY_INHERIT_MAX_CHARS, artifactPaths, buildHandoffDigest, handoffFileName, handoffMessages, renderHandoffTranscript,
+  NATIVE_HANDOFF_HEADER, artifactPaths, buildHandoffDigest, handoffFileName, handoffMessages, renderHandoffTranscript,
   transcriptEntries, writeHandoffTranscript,
 } from './handoff.ts';
 import {
@@ -86,8 +83,9 @@ interface ModelSelection {
 }
 
 interface HostSession {
-  header: { cwd?: string };
+  header: { cwd?: string; isSeeded?: boolean };
   append(type: string, data: unknown, options?: unknown): unknown;
+  eventAt?(seq: number): SessionEvent | undefined;
   snapshotEvents?(): readonly SessionEvent[];
 }
 
@@ -101,6 +99,7 @@ interface HostAgent {
   session: HostSession;
   model: HostAgentModel;
   runMaintenance<T>(fn: () => Promise<T>): Promise<T>;
+  readonly inbox?: { readonly nextStep: ReadonlyArray<{ readonly id: string }> };
   /** Queue model-facing context for the next prompt without waking the agent. */
   inject?(message: RelayMessage): void;
   reattachTurn?(options?: { readonly turnId?: number; readonly afterSeq?: number }): Promise<boolean>;
@@ -114,7 +113,7 @@ interface RelayMessage {
   readonly source: { readonly kind: 'handoff'; readonly form: 'digest' };
 }
 
-/** A native continuation's digest message and the diagnostic row that explains the bound. */
+/** A native continuation's digest and the information recorded for diagnostics. */
 interface RelayNotice {
   readonly message: RelayMessage;
   readonly diagnostic: Readonly<Record<string, unknown>>;
@@ -128,7 +127,7 @@ interface AgentsService {
   get(sessionId: string): HostAgent | undefined;
   create(options: {
     sessionId: string;
-    meta: { cwd: string; parentSession?: string; isSeeded: boolean; agentPreset?: string };
+    meta: { cwd: string; parentSession?: string; isSeeded: boolean };
     inheritedEventCount: number;
     seed: SessionEvent[];
     agentOptions: Record<string, unknown>;
@@ -140,9 +139,11 @@ interface AgentsService {
   }): Promise<CreatedAgent>;
 }
 
-interface AgentPresetRegistry {
-  resolve(presetId?: string): Promise<{ id: string }>;
-  mount(agentCtx: Context, presetId: string): Promise<{ id: string }>;
+interface NativeModelSelection { provider: string; model: string; reasoningEffort?: string }
+
+interface SessionController {
+  create(request: { sessionId: string } & ({ workspaceId: string } | { cwd: string })): Promise<{ sessionId: string }>;
+  selectModel(request: NativeModelSelection & { sessionId: string }): Promise<{ selected: Record<string, unknown> }>;
 }
 
 interface ApprovalService { request(request: unknown): Promise<unknown> }
@@ -159,7 +160,7 @@ interface SessionProjections {
   register<S>(spec: ProjectionSpec<S>): Promise<{ stateOf(session: HostSession): S }>;
 }
 
-interface WorkspaceEntry { sessionIds: string[]; attachSession(id: string): Promise<void> }
+interface WorkspaceEntry { id: string; sessionIds: string[]; attachSession(id: string): Promise<void> }
 
 interface WorkspaceRegistry {
   list(): WorkspaceEntry[];
@@ -168,6 +169,8 @@ interface WorkspaceRegistry {
 }
 
 interface LlmService {
+  isModelInCatalog(provider: string, model: string): Promise<boolean>;
+  resolveCallConfig(selection: NativeModelSelection): Promise<unknown>;
   registerAdapter(providers: readonly string[], adapter: LlmAdapter): unknown;
 }
 
@@ -492,6 +495,12 @@ export class MainChatAcp extends Service {
         this.host.effect(() => this.host.llm!.registerAdapter([...providers], metadata));
       } catch (error) { await this.recordFailure('register-adapter', error); }
     }
+    this.host.on('agent/created', async (payload: unknown) => {
+      const { agent, source } = payload as { agent: HostAgent; source: string };
+      if (source !== 'resume' || this.host.agents.executionOf(agent.session) === 'acp') return;
+      try { this.restoreNativeHandoff(agent); }
+      catch (error) { await this.recordFailure('continue-on-native:restore-context', error); }
+    });
     this.host.on('workspace/session-archived', async (...args: unknown[]) => {
       const { sessionId } = args[0] as { sessionId: string };
       // Release both in-process handles and restored post-restart bindings on archive.
@@ -812,84 +821,50 @@ export class MainChatAcp extends Service {
     })();
     this.warmups.set(sessionId, work);
   }
-  /**
-   * Visible history for a Session that continues this conversation elsewhere.
-   *
-   * A brand-new conversation (no turns or messages, only initial permission/sandbox
-   * setup events) is NOT marked as a seeded fork so the UI never displays an
-   * "inherited history" divider on an empty chat; its setup events are replayed
-   * directly on the new Session instead.
-   */
-  private async inheritedSeed(agent: HostAgent, target: 'acp' | 'native'): Promise<{
+  /** Copy visible history when the destination is another ACP session. */
+  private inheritedSeed(agent: HostAgent): {
     isSeeded: boolean;
     length: number;
     seed: SessionEvent[];
     setupEvents: Array<{ type: string; data: unknown }>;
-    bounded?: BoundedInheritance;
-    notice?: RelayNotice;
-  }> {
-    const source = agent.session.snapshotEvents?.() ?? [];
-    // The new native Session records its own preset in its header.
-    const history = target === 'native' ? source.filter(event => String(event.type) !== 'agent-preset/selected') : source;
-    const { events } = transplantEvents(history);
+  } {
+    const { events } = transplantEvents(agent.session.snapshotEvents?.() ?? []);
     if (!hasConversationHistory(events)) {
       return { isSeeded: false, length: 0, seed: [], setupEvents: extractSetupEvents(events) };
     }
-    // A native continuation sends its inherited log to the model on the first
-    // turn, so that direction applies the relay budget and leaves a digest for
-    // the model-facing context. The ACP-engine direction stays unbounded on
-    // purpose: the CLI owns its context and never receives this log.
-    const bounded = target === 'native' ? boundInheritance(events, RELAY_INHERIT_MAX_CHARS) : undefined;
-    const seeded = bounded ? ensureNativeSystemHead(bounded.events) : events;
-    const length = seeded.length;
-    let notice: RelayNotice | undefined;
-    if (bounded?.truncated) {
-      try {
-        notice = await this.relayNotice(agent.id, source, bounded);
-      } catch (error) {
-        // A relay must not fail because its digest did; the bound already applies.
-        await this.recordFailure('continue-on-native:digest', error);
-      }
-    }
+    const length = events.length;
     return {
       isSeeded: true,
       length,
-      seed: buildForkSeed(seeded, (length - 1) as unknown as Parameters<typeof buildForkSeed>[1]),
+      seed: buildForkSeed(events, (length - 1) as unknown as Parameters<typeof buildForkSeed>[1]),
       setupEvents: [],
-      ...(bounded === undefined ? {} : { bounded }),
-      ...(notice === undefined ? {} : { notice }),
     };
   }
-  /**
-   * Digest and on-demand transcript for a native continuation that had to be bounded.
-   *
-   * The source Session keeps the full conversation; the exported file is the
-   * readable copy the digest points at, for an agent that needs more than the
-   * goal, decisions, artifacts and next step the digest carries.
-   *
-   * @param sourceSessionId - Session whose conversation is being continued.
-   * @param source - that Session's durable events.
-   * @param bounded - what the relay budget kept and dropped.
-   * @returns the model-facing message and the durable diagnostic row.
-   */
-  private async relayNotice(sourceSessionId: string, source: readonly SessionEvent[], bounded: BoundedInheritance): Promise<RelayNotice> {
-    const events = source as readonly { readonly type?: unknown; readonly data?: unknown }[];
-    const messages = handoffMessages(events);
+
+  /** Extract a bounded model-facing digest and an optional on-demand transcript. */
+  private async relayNotice(agent: HostAgent): Promise<RelayNotice | undefined> {
+    const events = (agent.session.snapshotEvents?.() ?? []).filter(event => {
+      if (event?.type !== 'user/message') return true;
+      const kind = event.data?.source?.kind;
+      return kind === undefined || kind === 'user';
+    });
+    const entries = transcriptEntries(events);
+    if (entries.length === 0) return undefined;
     let pointer: string | undefined;
     try {
       pointer = await writeHandoffTranscript(
         this.config.stateDir,
-        sourceSessionId,
-        renderHandoffTranscript(transcriptEntries(events), { sessionId: sourceSessionId, note: 'continue-on-native relay transcript' }),
+        agent.id,
+        renderHandoffTranscript(entries, { sessionId: agent.id, note: 'ACP → native handoff' }),
       );
     } catch (error) {
       await this.recordFailure('continue-on-native:export', error);
     }
-    const digest = buildHandoffDigest(messages, {
+    const digest = buildHandoffDigest(handoffMessages(events), {
       artifacts: artifactPaths(events),
-      ...(pointer === undefined ? {} : { pointer }),
-      sourceSessionId,
-      note: `接力预算 ${bounded.sourceChars > RELAY_INHERIT_MAX_CHARS ? RELAY_INHERIT_MAX_CHARS : bounded.sourceChars} 字符：迁移后可见历史 ${bounded.keptChars} 字符（原 ${bounded.sourceChars}），省略 ${bounded.droppedEvents} 条事件，截断 ${bounded.cappedResults} 条超长工具输出。`,
+      pointer,
+      sourceSessionId: agent.id,
+      target: 'native',
     });
     return {
       message: {
@@ -899,71 +874,87 @@ export class MainChatAcp extends Service {
         source: { kind: 'handoff', form: 'digest' },
       },
       diagnostic: {
-        sessionId: sourceSessionId,
-        sourceChars: bounded.sourceChars,
-        keptChars: bounded.keptChars,
-        droppedEvents: bounded.droppedEvents,
-        cappedResults: bounded.cappedResults,
+        sessionId: agent.id,
+        sourceChars: digest.sourceChars,
+        messages: digest.messages,
         chars: digest.chars,
         truncated: digest.truncated,
-        // diagnostics.jsonl keeps deployment paths out; the file name identifies the export.
         ...(pointer === undefined ? {} : { export: handoffFileName(pointer) }),
       },
     };
   }
-  /**
-   * Continue one subscription conversation on a native model in a new Session.
-   */
-  async continueOnNative(agent: HostAgent, request: { provider: string; model: string; reasoningEffort?: string }): Promise<{ selected: Record<string, unknown>; sessionId: string }> {
-    const sessionId = 'session-' + randomUUID();
-    const cwd = agent.session.header.cwd;
-    if (!cwd) throw new Error('会话缺少工作目录');
-    const inherited = await this.inheritedSeed(agent, 'native');
-    let created: CreatedAgent | undefined;
-    try {
-      // Like a newly created native Session, use the deployment's current default.
-      const presets = this.host.get('agentPresets') as AgentPresetRegistry | undefined;
-      const preset = await presets?.resolve();
-      created = await this.host.agents.create({
-        sessionId,
-        meta: {
-          cwd,
-          isSeeded: inherited.isSeeded,
-          ...(inherited.isSeeded ? { parentSession: agent.id } : {}),
-          ...(preset === undefined ? {} : { agentPreset: preset.id }),
-        },
-        inheritedEventCount: inherited.length,
-        seed: inherited.seed,
-        agentOptions: { provider: request.provider, model: request.model, ...(request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort }) },
-        setup: async (agentCtx, native) => {
-          for (const ev of inherited.setupEvents) native.session.append(ev.type, ev.data);
-          native.session.append('model/selection', { provider: request.provider, model: request.model, ...(request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort }) });
-          installModelSelection(agentCtx);
-          if (presets && preset) await presets.mount(agentCtx, preset.id);
-        },
-      });
-      this.handles.set(sessionId, created);
-      if (inherited.notice) {
-        // The bounded visible history keeps the chat readable; the digest rides the
-        // native context channel so the model still knows the goal and next step.
-        try { created.agent?.inject?.(inherited.notice.message); }
-        catch (error) { await this.recordFailure('continue-on-native:inject', error); }
-        this.recordDiagnostic('continue-on-native', inherited.notice.diagnostic);
+
+  /** Restore a handoff that a graceful close cleared before the model saw it. */
+  private restoreNativeHandoff(agent: HostAgent): void {
+    const { session } = agent;
+    if (!session.eventAt || session.header.isSeeded || !agent.inject) return;
+    let handoff: RelayMessage | undefined;
+    for (let index = 0; ; index++) {
+      const event = session.eventAt(index);
+      if (!event || (!handoff && event.type === 'turn/start')) break;
+      if (!handoff && event.type === 'agent/inbox/spliced' && event.data.target === 'next-step') {
+        for (const message of event.data.inserted) {
+          const source: { kind: string; form?: string } = message.source;
+          const first = message.content[0];
+          if (source.kind === 'handoff' && source.form === 'digest' &&
+            first?.type === 'text' && first.text.startsWith(NATIVE_HANDOFF_HEADER)) {
+            handoff = { id: message.id, role: 'user', content: [first], source: { kind: 'handoff', form: 'digest' } };
+            break;
+          }
+        }
       }
-      const workspace = this.host.workspaceRegistry.list().find((w) => w.sessionIds.includes(agent.id));
-      if (workspace) await workspace.attachSession(sessionId);
-      // Suspend the old ACP CLI in background so switching back to native does not leave idle CLIs running.
+      if (handoff && event.type === 'user/message' && event.data.id === handoff.id) return;
+    }
+    if (handoff && !agent.inbox?.nextStep.some(message => message.id === handoff.id)) agent.inject(handoff);
+  }
+
+  /** Use ordinary native creation and model selection, with ACP history as queued context. */
+  async continueOnNative(agent: HostAgent, request: NativeModelSelection): Promise<{ selected: Record<string, unknown>; sessionId: string }> {
+    const { provider, model, reasoningEffort } = request;
+    const selection = { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) };
+    let targetSessionId: string | undefined;
+    try {
+      const controller = this.host.get('sessionController') as SessionController | undefined;
+      const llm = this.host.llm;
+      if (!controller || !llm) throw new Error('原生会话控制器不可用');
+      // Reject an invalid route before creating a target. The native selector still
+      // performs its own validation and updates the configured default on success.
+      if (!await llm.isModelInCatalog(provider, model)) throw new Error('Select an available model before sending a message.');
+      await llm.resolveCallConfig(selection);
+
+      const workspace = this.host.workspaceRegistry.list().find(w => w.sessionIds.includes(agent.id));
+      const cwd = agent.session.header.cwd;
+      if (!cwd) throw new Error('会话缺少工作目录');
+      const notice = await this.relayNotice(agent);
+      targetSessionId = 'session-' + randomUUID();
+      const { sessionId } = await controller.create({
+        sessionId: targetSessionId,
+        ...(workspace ? { workspaceId: workspace.id } : { cwd }),
+      });
+      targetSessionId = sessionId;
+      const native = this.host.agents.get(sessionId);
+      if (!native) throw new Error('原生会话未就绪');
+      if (notice) {
+        if (!native.inject) throw new Error('原生会话无法接收交接上下文');
+        // Queue context for the first user turn without waking the loop.
+        native.inject(notice.message);
+      }
+      const { selected } = await controller.selectModel({ ...selection, sessionId });
+      if (notice) this.recordDiagnostic('continue-on-native', { ...notice.diagnostic, targetSessionId: sessionId });
+
       const prevBinding = this.bindings.get(agent.id);
       if (prevBinding) {
         void this.manager.suspendSession({ ...this.identity, id: prevBinding.id }, 'switched_to_native').catch(() => {});
       }
       await this.flushPublishedSession();
-      return { selected: { provider: request.provider, model: request.model, ...(request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort }) }, sessionId };
+      return { selected, sessionId };
     } catch (error) {
-      if (created) await Promise.resolve().then(() => created!.dispose()).catch(() => { /* dispose 失败不掩盖原始错误 */ });
-      this.handles.delete(sessionId);
+      if (targetSessionId && this.host.agents.get(targetSessionId)) {
+        try { await this.host.workspaceRegistry.archiveSession?.(targetSessionId); }
+        catch (archiveError) { await this.recordFailure('continue-on-native:archive', archiveError); }
+      }
       await this.recordFailure('select:native:continue', error);
-      throw new Error(subscriptionFailure(error));
+      throw error;
     }
   }
 
@@ -1034,7 +1025,7 @@ export class MainChatAcp extends Service {
     const engine = engineFor(request.provider);
     if (!engine) {
       // Native target: the durable binding cannot change inside one Session, so a
-      // fresh native Session inherits the conversation and the client switches to
+      // fresh native Session receives a handoff digest and the client switches to
       // it silently. A native Session selecting a native model keeps using the
       // core path.
       if (this.host.agents.executionOf(agent.session) !== 'acp') throw new Error('切换到其他订阅请新建对话；当前对话及上下文仍保留');
@@ -1081,7 +1072,7 @@ export class MainChatAcp extends Service {
     const sessionId = 'session-' + randomUUID();
     const cwd = agent.session.header.cwd;
     if (!cwd) throw new Error('会话缺少工作目录');
-    const inherited = await this.inheritedSeed(agent, 'acp');
+    const inherited = this.inheritedSeed(agent);
     const displayName = this.modelDisplayName(engine, request.model);
     let created: CreatedAgent | undefined;
     let newPreparedId: string | undefined;

@@ -9,7 +9,6 @@ import {
   artifactPaths, buildHandoffDigest, constraintLines, handoffMessages, renderHandoffTranscript, transcriptEntries,
   writeHandoffTranscript,
 } from '../src/handoff.ts';
-import { boundInheritance } from '../src/history.ts';
 
 /** One event envelope; the extractors read only `type` and the payload fields. */
 const event = (type: string, data: unknown, seq = 0): SessionEvent => ({ type, seq, time: 1, data }) as unknown as SessionEvent;
@@ -76,6 +75,15 @@ test('digest carries goal, next step, artifacts, open items, constraints and the
   assert.equal(digest.pointer, '/state/handoffs/session-x.md');
 });
 
+test('a native digest identifies the source and points there if export is unavailable', () => {
+  const digest = buildHandoffDigest([{ role: 'user', text: 'Continue my work' }], {
+    sourceSessionId: 'session-acp', target: 'native',
+  });
+  assert.match(digest.text, /^【会话续跑交接摘要】当前会话已切回原生模型/);
+  assert.match(digest.text, /来源会话：session-acp/);
+  assert.match(digest.text, /完整原文：保留在来源 DSH 会话记录中/);
+});
+
 test('an empty conversation still yields a usable minimal digest', () => {
   const digest = buildHandoffDigest([]);
   assert.match(digest.text, /^【会话续跑交接摘要】/);
@@ -138,41 +146,4 @@ test('the transcript export is written for on-demand reading and is itself bound
   // A message too large to export is skipped and counted; later small ones still land.
   assert.match(huge, /small-tail/);
   assert.match(huge, /导出已达 .* 字符上限，另省略 1 条消息/);
-});
-
-/** A two-turn conversation whose tool output dominates the payload. */
-function conversation(): SessionEvent[] {
-  const events: SessionEvent[] = [];
-  let seq = 0;
-  const push = (type: string, data: unknown): void => { events.push(event(type, data, seq++)); };
-  for (const turn of [1, 2]) {
-    push('turn/start', { turn });
-    push('user/message', { id: `u${turn}`, role: 'user', content: [{ type: 'text', text: `goal ${turn}` }] });
-    push('tool/result', { turn, step: 1, message: { role: 'tool', content: [{ type: 'text', text: `${'z'.repeat(5000)}${turn}` }] } });
-    push('turn/end', { turn, reason: { kind: 'completed' } });
-  }
-  return events;
-}
-
-test('an inheritance under budget is copied unchanged', () => {
-  const bounded = boundInheritance(conversation(), 10_000_000);
-  assert.equal(bounded.truncated, false);
-  assert.equal(bounded.droppedEvents, 0);
-  assert.equal(bounded.cappedResults, 0);
-  assert.equal(bounded.events.length, 8);
-});
-
-test('an over-budget inheritance caps long tool output and drops the oldest turn', () => {
-  const bounded = boundInheritance(conversation(), 2000);
-  assert.ok(bounded.truncated);
-  assert.ok(bounded.cappedResults >= 1, 'long tool results are capped');
-  assert.ok(bounded.droppedEvents >= 1, 'the oldest turn is dropped, not the newest');
-  assert.ok(bounded.keptChars <= 2000, `kept ${bounded.keptChars} characters`);
-  const types = bounded.events.map(entry => entry.type);
-  assert.deepEqual(types, ['turn/start', 'user/message', 'tool/result', 'turn/end']);
-  assert.match(JSON.stringify(bounded.events), /goal 2/);
-  assert.doesNotMatch(JSON.stringify(bounded.events), /goal 1/);
-  assert.match(JSON.stringify(bounded.events), /已按会话接力预算截断/);
-  // Renumbered contiguously for the fork contract.
-  assert.deepEqual(bounded.events.map(entry => entry.seq), [0, 1, 2, 3]);
 });

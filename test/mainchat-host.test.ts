@@ -5,7 +5,7 @@ import {registerHooks} from 'node:module';
 import {existsSync} from 'node:fs';
 import {mkdtemp,mkdir,readFile,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {dirname,join,resolve} from 'node:path';
+import {basename,dirname,join,resolve} from 'node:path';
 // Real Host + real stdio manager/driver. Only the Cordis/core owning shell is
 // a fixture here; the maintained-core driver test separately checks that shell.
 registerHooks({resolve(specifier,context,next){
@@ -24,12 +24,52 @@ interface FixtureEvent{type:string;data:unknown}
 interface FixtureSession{header:{cwd:string};snapshotEvents?():readonly FixtureEvent[]}
 /** The Agent fields the Host reads before an ACP-backed Session exists. */
 interface FixtureAgent{id:string;status:string;session:FixtureSession}
+interface NativeModelRequest { provider: string; model: string; reasoningEffort?: string }
+interface NativeCreateRequest { sessionId?: string; workspaceId?: string; cwd?: string }
+const nativeModel = { provider: 'native-official', model: 'deepseek-v4-pro' };
 async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=false,refuseXhigh=false,discoveryIdleMs=undefined,catalogTtlMs=undefined,closeDiscoveryAfterRead=undefined,evictIdle=undefined,blankSessionIdleMs=undefined,sessionIdleMs=undefined,publishFlushMs=0}={}){
  const root=await mkdtemp(join(tmpdir(),'acp-host-lifecycle-')),home=join(root,'home'),cwd=join(root,'cwd');await mkdir(home);await mkdir(cwd);
  const callbacks=new Map(),effects=[],agents=new Map(),createdInputs=[],archivedIds=[];let provider,refreshes=0;
- const workspace={sessionIds:['native'],async attachSession(id){if(attachFails)throw Error('attach failed');this.sessionIds.push(id);}};
- const ctx={get(){return undefined;},logger:{error(){}},effect(fn){effects.push(fn());},on(name,fn){callbacks.set(name,fn);return()=>callbacks.delete(name);},emit(name){if(name==='external-agents/catalog-updated'){refreshes++;if(refreshes<5)queueMicrotask(()=>host.catalog());}},
- sessionProjections:{async register(){return {stateOf:()=>({approval:null,sandbox:null})};}},llm:{register(){return ()=>{};}},workspaceRegistry:{list:()=>[workspace],archivedSessionIds:archivedIds},agents:{executionOf:()=> 'acp',get:id=>agents.get(id)?.agent,registerDriver(_name,p){provider=p;return()=>{};},async create(input){
+ const workspace={id:'workspace-1',sessionIds:['native'],async attachSession(id){if(attachFails)throw Error('attach failed');this.sessionIds.push(id);}};
+ const nativeCreates: NativeCreateRequest[] = [];
+ const nativeSelections: (NativeModelRequest & { sessionId: string })[] = [];
+ const nativeSessions = new Set<FixtureSession>();
+ const controller = {
+   async create(request: NativeCreateRequest) {
+     nativeCreates.push(request);
+     const sessionId = request.sessionId ?? `native-${nativeCreates.length}`;
+     const events: FixtureEvent[] = [];
+     const injected = [];
+     const session = {
+       header: { cwd: request.cwd ?? cwd },
+       append(type: string, data: unknown) { events.push({ type, data }); },
+     };
+     const agent = { id: sessionId, status: 'idle', session, inject(message) { injected.push(message); } };
+     nativeSessions.add(session);
+     agents.set(sessionId, { agent, events, injected });
+     if (request.workspaceId === workspace.id) await workspace.attachSession(sessionId);
+     return { sessionId };
+   },
+   async selectModel(request: NativeModelRequest & { sessionId: string }) {
+     nativeSelections.push(request);
+     const { sessionId, ...selected } = request;
+     return { selected };
+   },
+ };
+ const llm = {
+   register() { return () => {}; },
+   async isModelInCatalog(provider: string, model: string) {
+     return provider === nativeModel.provider && model === nativeModel.model;
+   },
+   async resolveCallConfig(request: NativeModelRequest) { return request; },
+ };
+ // Record before emitting so release sees the archived state, as on the Host.
+ const archive = async id => {
+   archivedIds.push(id);
+   await callbacks.get('workspace/session-archived')({ sessionId: id });
+ };
+ const ctx={get(name){return name==='sessionController'?controller:undefined;},logger:{error(){}},effect(fn){effects.push(fn());},on(name,fn){callbacks.set(name,fn);return()=>callbacks.delete(name);},emit(name){if(name==='external-agents/catalog-updated'){refreshes++;if(refreshes<5)queueMicrotask(()=>host.catalog());}},
+ sessionProjections:{async register(){return {stateOf:()=>({approval:null,sandbox:null})};}},llm,workspaceRegistry:{list:()=>[workspace],archivedSessionIds:archivedIds,archiveSession:archive},agents:{executionOf:session=>nativeSessions.has(session)?undefined:'acp',get:id=>agents.get(id)?.agent,registerDriver(_name,p){provider=p;return()=>{};},async create(input){
   createdInputs.push(input);
   const inboxState={'next-turn':[],'next-step':[]};
   const session={header:input.meta,events:[],append(type,data){const event={type,data,seq:session.events.length+1,time:Date.now()};session.events.push(event);if(type==='agent/inbox/spliced')inboxState[data.target]=inboxState[data.target].toSpliced(data.start,data.removedCount??0,...structuredClone(data.inserted));return event;}};
@@ -43,10 +83,8 @@ async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=fals
  await host[Service.init]();
  t.after(async()=>{for(const dispose of effects.reverse())await dispose?.();await host.manager.close();});
  const native:FixtureAgent={id:'native',status:'idle',session:{header:{cwd}}};
- // The workspace registry is authoritative for archival: record before the
- // archive event so binding release sees it, exactly like a real Host.
- const archive=async id=>{archivedIds.push(id);return callbacks.get('workspace/session-archived')({sessionId:id});};
- return {host,ctx,agents,native,cwd,createdInputs,callbacks,archive,get refreshes(){return refreshes},select:()=>host.selectModel(native as HostAgentDouble,{provider:'acp:copilot',model:'claude-live'})};
+ nativeSessions.add(native.session);
+ return {host,ctx,agents,native,cwd,workspace,controller,llm,createdInputs,nativeCreates,nativeSelections,archivedIds,callbacks,archive,get refreshes(){return refreshes},select:()=>host.selectModel(native as HostAgentDouble,{provider:'acp:copilot',model:'claude-live'})};
 }
 test('archive and owner dispose release exact CLI slots while discovery retains its budget',async t=>{
  const h=await setup(t);await h.host.catalog();const probe=h.host.probes.get('copilot');assert(probe);
@@ -94,86 +132,106 @@ for(const scenario of ['auth','missing'])test(scenario+' catalog failure uses ac
  for(const failure of catalog.failures){assert.doesNotMatch(failure.message,/CLI|Host|ACP|ENOENT|spawn/);assert.match(failure.message,scenario==='auth'?/需要登录|待登录/:/订阅暂时不可用|连接暂时中断/);}
 });
 
-test('selecting a native model from a subscription Session continues in a new native Session with visible history only', async t => {
+test('switching from ACP creates an ordinary native Session in the same workspace and injects one handoff', async t => {
   const h = await setup(t); await h.host.catalog();
   const { sessionId } = await h.select();
   const agent = h.agents.get(sessionId).agent;
-  // Engine-bound records must not travel; visible messages and tool rows must.
-  agent.session.snapshotEvents = () => [
+  const sourceEvents = [
     { type: 'execution/bound', data: { execution: 'acp' } },
     { type: 'plugin:acp/session-bound', data: { engine: 'copilot' } },
+    { type: 'agent-preset/selected', data: { agentPreset: 'SOURCE-PRESET' } },
+    { type: 'permission/preset', data: { preset: 'danger-full-access' } },
+    { type: 'sandbox/mode', data: { mode: 'danger-full-access' } },
+    { type: 'approval/policy', data: { policy: 'ask' } },
+    { type: 'goal/change', data: { operation: 'create', goal: { objective: 'SOURCE-GOAL' } } },
+    { type: 'plan/mode', data: { active: true } },
     { type: 'turn/start', data: { turn: 1 } },
-    { type: 'user/message', data: { id: 'u1', role: 'user', content: [{ type: 'text', text: '继续' }] } },
+    { type: 'user/message', data: { id: 'u1', role: 'user', content: [{ type: 'text', text: '继续分析' }] } },
+    { type: 'user/message', data: { id: 'g1', role: 'user', source: { kind: 'goal' }, content: [{ type: 'text', text: 'AUTOMATIC-GOAL-ROUND' }] } },
+    { type: 'assistant/message', data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '已核对记录' }] } } },
     { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
   ];
-  const create = h.ctx.agents.create;
-  let created;
-  h.ctx.agents.create = async input => { created = input; return create(input); };
-  const result = await h.host.selectModel(agent, { provider: 'native-official', model: 'deepseek-v4-pro', reasoningEffort: 'max' });
-  assert.deepEqual(result.selected, { provider: 'native-official', model: 'deepseek-v4-pro', reasoningEffort: 'max' });
-  assert.notEqual(result.sessionId, sessionId);
-  assert.equal(created.meta.parentSession, sessionId);
-  assert.equal(created.meta.isSeeded, true);
-  assert.equal(created.inheritedEventCount, 3, 'only engine-neutral turn events travel (turn, user, end)');
-  assert.equal(created.agentOptions.execution, undefined, 'the new Session is native, not ACP');
-  assert.equal(created.agentOptions.model, 'deepseek-v4-pro');
-  assert.equal(created.agentOptions.reasoningEffort, 'max');
+  agent.session.snapshotEvents = () => sourceEvents;
+  const originalEvents = structuredClone(sourceEvents);
+  const request = { ...nativeModel, reasoningEffort: 'max' };
+  const catalog = t.mock.method(h.llm, 'isModelInCatalog');
+  const resolveConfig = t.mock.method(h.llm, 'resolveCallConfig');
+  const { selected, sessionId: targetId } = await h.host.selectModel(agent, request);
+  assert.ok(targetId);
+  assert.notEqual(targetId, sessionId);
+  assert.deepEqual(selected, request);
+  assert.deepEqual(catalog.mock.calls.map(call => call.arguments), [[request.provider, request.model]]);
+  assert.deepEqual(resolveConfig.mock.calls.map(call => call.arguments), [[request]]);
+  assert.deepEqual(h.nativeCreates, [{ sessionId: targetId, workspaceId: h.workspace.id }]);
+  assert.deepEqual(h.nativeSelections, [{ sessionId: targetId, ...request }]);
+  assert.equal(h.workspace.sessionIds.filter(id => id === targetId).length, 1);
+  assert.equal(h.createdInputs.length, 1, 'only the ACP source used the low-level create path');
+  assert.ok(!h.host.handles.has(targetId));
+  assert.ok(h.host.handles.has(sessionId));
+  const target = h.agents.get(targetId);
+  assert.deepEqual(target.events, [], 'no source events are replayed onto the native Session');
+  assert.deepEqual(sourceEvents, originalEvents);
+  assert.equal(target.injected.length, 1);
+  const [message] = target.injected;
+  assert.deepEqual(message.source, { kind: 'handoff', form: 'digest' });
+  const text = message.content[0].text;
+  assert.match(text, /^【会话续跑交接摘要】/);
+  assert.match(text, /继续分析/);
+  assert.match(text, /已核对记录/);
+  assert.doesNotMatch(text, /SOURCE-PRESET|SOURCE-GOAL|AUTOMATIC-GOAL-ROUND|danger-full-access|接力预算/);
+  assert.doesNotMatch(await readFile(join(h.host.config.stateDir, 'handoffs', `${sessionId}.md`), 'utf8'), /AUTOMATIC-GOAL-ROUND/);
 });
 
 test('an oversized subscription history is bounded on a native continuation and leaves a digest', async t => {
   const h = await setup(t); await h.host.catalog();
   const { sessionId } = await h.select();
   const agent = h.agents.get(sessionId).agent;
-  // A working conversation whose tool output alone dwarfs any context window.
-  const events: { type: string; data: Record<string, unknown> }[] = [{ type: 'execution/bound', data: { execution: 'acp' } }];
+  const events: FixtureEvent[] = [];
   for (let turn = 1; turn <= 100; turn++) {
+    const instruction = `instruction ${turn} ` + 'x'.repeat(3000);
+    const output = `tool output ${turn} ` + 'z'.repeat(5000);
     events.push({ type: 'turn/start', data: { turn } });
-    events.push({ type: 'user/message', data: { id: `u${turn}`, role: 'user', content: [{ type: 'text', text: `instruction ${turn}` }] } });
-    events.push({ type: 'tool/result', data: { turn, step: 1, message: { role: 'tool', content: [{ type: 'text', text: `tool output ${turn} ` + 'z'.repeat(5000) }] } } });
+    events.push({ type: 'user/message', data: { id: `u${turn}`, role: 'user', content: [{ type: 'text', text: instruction }] } });
+    events.push({ type: 'tool/result', data: { turn, step: 1, message: { role: 'tool', content: [{ type: 'text', text: output }] } } });
     events.push({ type: 'turn/end', data: { turn, reason: { kind: 'completed' } } });
   }
   agent.session.snapshotEvents = () => events;
-  const create = h.ctx.agents.create;
-  const injected = [];
-  h.ctx.agents.create = async input => {
-    const handle = await create(input);
-    // The fixture creates an ACP driver for every handle; stand in for the
-    // native Agent's own next-step context queue here.
-    if (handle.agent) handle.agent.inject = message => { injected.push(message); };
-    return handle;
-  };
-  await h.host.selectModel(agent, { provider: 'native-official', model: 'deepseek-v4-pro' });
-  const created = h.createdInputs.at(-1);
-  assert.equal(created.meta.isSeeded, true);
-  const seeded = JSON.stringify(created.seed);
-  assert.equal(created.inheritedEventCount, events.length - 1, 'every turn travels; only the engine-bound record is dropped');
-  assert.ok(seeded.length < 300_000, `the inherited payload stays bounded, got ${seeded.length}`);
-  assert.ok(seeded.length < JSON.stringify(events).length, 'the unbounded transcript does not travel');
-  assert.match(seeded, /已按会话接力预算截断/, 'long tool output says it was capped');
-  assert.match(seeded, /instruction 1"/, 'the oldest turn stays visible');
-  assert.match(seeded, /instruction 100/, 'the newest turn travels');
-  // The model still learns the goal, the bound and where to read the rest.
-  assert.equal(injected.length, 1, 'one digest message is queued as model-facing context');
+  const { sessionId: targetId } = await h.host.selectModel(agent, nativeModel);
+  const { events: targetEvents, injected } = h.agents.get(targetId);
+  assert.deepEqual(targetEvents, []);
+  assert.equal(injected.length, 1);
   const digest = injected[0].content[0].text;
   assert.match(digest, /^【会话续跑交接摘要】/);
-  assert.match(digest, /会话最初指令：instruction 1/);
-  assert.match(digest, /接力预算/);
-  assert.match(digest, /完整原文（需要时按需读取）：/);
-  const pointer = /完整原文（需要时按需读取）：(\/[^\n]+)/.exec(digest)[1];
-  assert.match(await readFile(pointer, 'utf8'), /tool output 1 /, 'the export keeps the original conversation');
-  // The bound is durable evidence, not a silent truncation.
-  let diagnostics = [];
-  for (let index = 0; index < 50 && !diagnostics.some(entry => entry.stage === 'continue-on-native'); index++) {
-    await new Promise(resolve => setTimeout(resolve, 10));
-    diagnostics = (await readFile(join(h.host.config.stateDir, 'diagnostics.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.match(digest, /会话最初指令：instruction 1\b/);
+  assert.match(digest, /最近指令：instruction 100\b/);
+  assert.doesNotMatch(digest, /tool output|接力预算/);
+  assert.ok(digest.length <= 6000, `handoff exceeds 6000 characters: ${digest.length}`);
+  const pointer = /完整原文（需要时按需读取）：(\/[^\n]+)/.exec(digest)?.[1];
+  assert.ok(pointer, 'the digest points to the transcript');
+  const transcript = await readFile(pointer, 'utf8');
+  assert.ok(transcript.includes('tool output 1 ' + 'z'.repeat(5000)));
+  assert.ok(transcript.includes('tool output 100 ' + 'z'.repeat(5000)));
+
+  const diagnosticsPath = join(h.host.config.stateDir, 'diagnostics.jsonl');
+  let record;
+  for (let index = 0; index < 50 && !record; index++) {
+    if (existsSync(diagnosticsPath)) {
+      const rows = (await readFile(diagnosticsPath, 'utf8')).trim().split('\n').filter(Boolean);
+      record = rows.map(line => JSON.parse(line)).find(entry => entry.stage === 'continue-on-native');
+    }
+    if (!record) await new Promise(resolve => setTimeout(resolve, 10));
   }
-  const record = diagnostics.find(entry => entry.stage === 'continue-on-native');
-  assert.ok(record, 'diagnostics.jsonl records the relay bound');
-  assert.ok(record.sourceChars > record.keptChars);
-  assert.ok(record.cappedResults > 0, 'capped tool output is counted in the record');
+  assert.ok(record, 'diagnostics.jsonl records the handoff');
+  assert.equal(record.sessionId, sessionId);
+  assert.equal(record.targetSessionId, targetId);
+  assert.equal(record.chars, digest.length);
+  assert.ok(record.sourceChars > record.chars);
+  assert.equal(record.messages, 100);
+  assert.equal(record.truncated, true);
+  assert.equal(record.export, basename(pointer));
 });
 
-test('empty history or setup-only blank session creates a fresh non-seeded session without inherited banner', async t => {
+test('a blank Session continues without an inherited banner or a native handoff', async t => {
   const h = await setup(t); await h.host.catalog();
   // Real brand-new DSH sessions carry permission/sandbox/approval setup events but zero messages.
   h.native.session.snapshotEvents = () => [
@@ -201,15 +259,51 @@ test('empty history or setup-only blank session creates a fresh non-seeded sessi
     { type: 'sandbox/mode', data: { mode: 'danger-full-access' } },
     { type: 'approval/policy', data: { policy: 'ask' } },
   ];
-  const create = h.ctx.agents.create;
-  let created;
-  h.ctx.agents.create = async input => { created = input; return create(input); };
-  await h.host.selectModel(agent, { provider: 'native-official', model: 'deepseek-v4-pro' });
-  assert.equal(created.meta.parentSession, undefined);
-  assert.equal(created.meta.isSeeded, false);
-  assert.equal(created.inheritedEventCount, 0);
-  assert.deepEqual(created.seed, []);
+  h.workspace.sessionIds = h.workspace.sessionIds.filter(id => id !== first.sessionId);
+  const { sessionId: targetId } = await h.host.selectModel(agent, nativeModel);
+  assert.deepEqual(h.nativeCreates, [{ sessionId: targetId, cwd: h.cwd }]);
+  assert.deepEqual(h.nativeSelections, [{ sessionId: targetId, ...nativeModel }]);
+  const target = h.agents.get(targetId);
+  assert.deepEqual(target.events, [], 'source setup policies are not replayed to native');
+  assert.deepEqual(target.injected, []);
 });
+
+for (const failure of ['catalog', 'call config', 'creation', 'workspace attach', 'model selection'] as const) {
+  test(`failed native continuation preserves the ACP source: ${failure}`, async t => {
+    const h = await setup(t); await h.host.catalog();
+    const { sessionId } = await h.select();
+    await h.host.warmups.get(sessionId);
+    const agent = h.agents.get(sessionId).agent;
+    const binding = h.host.bindings.get(sessionId);
+    const sourceIdentity = { ...h.host.identity, id: binding.id };
+    const archivesBeforeSwitch = h.archivedIds.length;
+    const suspend = t.mock.method(h.host.manager, 'suspendSession');
+    const error = new Error(`native ${failure} failed`);
+    const reject = async () => { throw error; };
+    if (failure === 'call config') t.mock.method(h.llm, 'resolveCallConfig', reject);
+    if (failure === 'creation') t.mock.method(h.controller, 'create', reject);
+    if (failure === 'workspace attach') t.mock.method(h.workspace, 'attachSession', reject);
+    if (failure === 'model selection') t.mock.method(h.controller, 'selectModel', reject);
+    const request = failure === 'catalog' ? { ...nativeModel, model: 'missing-native-model' } : nativeModel;
+    const continuation = h.host.selectModel(agent, request);
+    if (failure === 'catalog') await assert.rejects(continuation);
+    else await assert.rejects(continuation, cause => cause === error);
+
+    const newArchives = h.archivedIds.slice(archivesBeforeSwitch);
+    if (failure === 'workspace attach' || failure === 'model selection') {
+      assert.equal(h.nativeCreates.length, 1);
+      assert.deepEqual(newArchives, [h.nativeCreates[0].sessionId]);
+    } else {
+      assert.deepEqual(h.nativeCreates, []);
+      assert.deepEqual(newArchives, []);
+    }
+    assert.equal(h.createdInputs.length, 1);
+    assert.equal(suspend.mock.callCount(), 0);
+    assert.equal(h.host.bindings.get(sessionId), binding);
+    assert.deepEqual([...h.host.handles.keys()], [sessionId]);
+    assert.equal(await h.host.manager.isLive(sourceIdentity), true);
+  });
+}
 
 test('cross-engine selectModel returns asynchronously while warming CLI in background and suspends old CLI on switch', async t => {
   const h = await setup(t); await h.host.catalog();
