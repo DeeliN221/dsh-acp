@@ -69,6 +69,16 @@ test('a tool announcement travels with neither the header nor the message', () =
   assert.deepEqual(events.map((e) => e.seq), [0, 1]);
 });
 
+test('request retries stay with the source model', () => {
+  const { events } = transplantEvents([
+    event(0, 'request/header'),
+    event(1, 'llm/retry'),
+    event(2, 'llm/retry-started'),
+    event(3, 'assistant/message', { surfaceOp: 'append' }),
+  ]);
+  assert.deepEqual(events.map(event => event.type), ['assistant/message']);
+});
+
 test('a developer message without a header reference still travels', () => {
   const source = [
     event(0, 'turn/start'),
@@ -93,4 +103,34 @@ test('brand-new session setup events are not treated as conversation history', (
     { type: 'approval/policy', data: { policy: 'ask' } },
   ]);
   assert.equal(hasConversationHistory([...blank, event(3, 'user/message')]), true);
+});
+
+for (const type of ['compaction/prune', 'compaction/summary']) {
+  test(`${type} remaps the shadow price with its replacement`, () => {
+    const source = [
+      event(0, 'model/selection'),
+      event(1, 'tool/result', { surfaceOp: 'append' }),
+      event(2, 'assistant/message', { surfaceOp: 'append' }),
+      event(3, type, { data: { shadowedRange: { start: 1, end: 2 }, shadowedSeqs: [1, 2], shadowedTokenCount: 23 } }),
+      event(4, 'user/message', { surfaceOp: { op: 'replace', startSeq: 1, endSeq: 2 }, sourceEventSeqs: [1, 2, 3] }),
+    ];
+    const { events } = transplantEvents(source);
+    assert.deepEqual(events[2]?.data, { shadowedRange: { start: 0, end: 1 }, shadowedSeqs: [0, 1], shadowedTokenCount: 23 });
+    assert.deepEqual(events[3]?.surfaceOp, { op: 'replace', startSeq: 0, endSeq: 1 });
+    assert.deepEqual(events[3]?.sourceEventSeqs, [0, 1, 2]);
+  });
+}
+
+test('an orphaned shadow price cannot attach to the next surviving replacement', () => {
+  const source = [
+    event(0, 'user/message', { surfaceOp: 'append' }),
+    event(1, 'assistant/message', { surfaceOp: 'append' }),
+    event(2, 'request/header'),
+    event(3, 'compaction/prune', { data: { shadowedRange: { start: 0, end: 0 }, shadowedSeqs: [0], shadowedTokenCount: 23 } }),
+    event(4, 'user/message', { surfaceOp: { op: 'replace', startSeq: 0, endSeq: 0 }, sourceEventSeqs: [0, 2] }),
+    event(5, 'user/message', { surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 }, sourceEventSeqs: [1] }),
+  ];
+  const { events } = transplantEvents(source);
+  assert.deepEqual(events.map(e => e.type), ['user/message', 'assistant/message', 'user/message']);
+  assert.deepEqual(events[2]?.surfaceOp, { op: 'replace', startSeq: 1, endSeq: 1 });
 });

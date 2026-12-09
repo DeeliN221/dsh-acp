@@ -70,7 +70,22 @@ function isEngineBound(type: string): boolean {
     // A recorded selection or request belongs to the engine that produced it.
     || type === 'model/selection'
     || type === 'request/header'
-    || type === 'request/context';
+    || type === 'request/context'
+    || type === 'llm/retry'
+    || type === 'llm/retry-started';
+}
+
+interface ShadowedSpan {
+  shadowedRange: { start: number; end: number };
+  shadowedSeqs: number[];
+}
+
+function shadowedSpan(event: SessionEvent): ShadowedSpan | undefined {
+  const type = String(event.type);
+  if (type !== 'compaction/summary' && type !== 'compaction/prune') return undefined;
+  const span = event.data as unknown as Partial<ShadowedSpan>;
+  if (!span?.shadowedRange || !Array.isArray(span.shadowedSeqs)) return undefined;
+  return { shadowedRange: span.shadowedRange, shadowedSeqs: span.shadowedSeqs };
 }
 
 /**
@@ -100,11 +115,13 @@ function crossReferences(event: SessionEvent): { refs: number[]; announcement: b
     && data !== null && typeof data === 'object' && Object.hasOwn(data as object, 'headerSeq');
   const rawHeader = announcement ? (data as { headerSeq?: unknown }).headerSeq : undefined;
   const header = typeof rawHeader === 'number' ? rawHeader : undefined;
+  const shadowed = shadowedSpan(event);
   const refs = [
     ...sources,
     ...(operation === undefined ? [] : [operation.startSeq, operation.endSeq]),
     ...(header === undefined ? [] : [header]),
     ...(titleSources ?? []),
+    ...(shadowed === undefined ? [] : [shadowed.shadowedRange.start, shadowed.shadowedRange.end, ...shadowed.shadowedSeqs]),
   ].filter((value): value is number => typeof value === 'number');
   return { refs, announcement, ...(header === undefined ? {} : { header }), ...(titleSources === undefined ? {} : { titleSources }) };
 }
@@ -124,6 +141,7 @@ function remap(event: SessionEvent, seq: number, position: Map<number, number>):
     ? (record.surfaceOp as { startSeq?: number; endSeq?: number })
     : undefined;
   const { header, titleSources } = crossReferences(event);
+  const shadowed = shadowedSpan(event);
   return {
     ...event,
     seq,
@@ -135,11 +153,18 @@ function remap(event: SessionEvent, seq: number, position: Map<number, number>):
       },
     }),
     ...(sources === undefined ? {} : { sourceEventSeqs: sources.map((value) => position.get(value)!) }),
-    ...(header === undefined && titleSources === undefined ? {} : {
+    ...(header === undefined && titleSources === undefined && shadowed === undefined ? {} : {
       data: {
         ...(record.data as object),
         ...(header === undefined ? {} : { headerSeq: position.get(header)! }),
         ...(titleSources === undefined ? {} : { messageSeqs: titleSources.map(value => position.get(value)!) }),
+        ...(shadowed === undefined ? {} : {
+          shadowedRange: {
+            start: position.get(shadowed.shadowedRange.start)!,
+            end: position.get(shadowed.shadowedRange.end)!,
+          },
+          shadowedSeqs: shadowed.shadowedSeqs.map(value => position.get(value)!),
+        }),
       },
     }),
   } as unknown as SessionEvent;
@@ -165,6 +190,20 @@ export function transplantEvents(events: readonly SessionEvent[] = []): { events
     if (!event || typeof event.type !== 'string' || isEngineBound(event.type)) continue;
     kept.push(event);
   }
+  // A shadow price and its immediate replacement are one operation. Keep the
+  // pair together when filtering, so a dropped replacement cannot arm an
+  // unrelated one that becomes adjacent in the copy.
+  const partner = new Map<number, number>();
+  for (const [index, event] of events.entries()) {
+    const span = shadowedSpan(event);
+    const next = events[index + 1];
+    const op = next?.surfaceOp;
+    if (!span || !next || !op || typeof op !== 'object') continue;
+    if (op.startSeq === span.shadowedRange.start && op.endSeq === span.shadowedRange.end) {
+      partner.set(event.seq, next.seq);
+      partner.set(next.seq, event.seq);
+    }
+  }
   for (;;) {
     const position = new Map<number, number>();
     kept.forEach((event, index) => position.set(event.seq, index));
@@ -172,7 +211,8 @@ export function transplantEvents(events: readonly SessionEvent[] = []): { events
     // an announcement is only valid while its header travels with it.
     const next = kept.filter((event) => {
       const { refs, announcement, header } = crossReferences(event);
-      if (refs.some((value) => !position.has(value))) return false;
+      const paired = partner.get(event.seq);
+      if ((paired !== undefined && !position.has(paired)) || refs.some((value) => !position.has(value))) return false;
       return !announcement || (header !== undefined && kept[position.get(header)!]?.type === 'request/header');
     });
     if (next.length === kept.length) {
