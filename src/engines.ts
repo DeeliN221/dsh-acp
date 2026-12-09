@@ -8,7 +8,10 @@ export interface EngineDefinition {
 }
 
 export const ENGINES = Object.freeze({
-  agy: Object.freeze({ executable: 'agy', args: ['acp'], family: /gemini/i }),
+  // agy（Antigravity ACP 1.5.20 起）已同时公布 Gemini 与转售的 Claude，旧值 /gemini/i
+  // 会把 claude-opus-5-5 / claude-sonnet-5-5 挡在目录外。基线只放行引擎实际公布的模型，
+  // 隐藏某个模型是部署策略，写在 profile 的 engines.<engine>.models 里。
+  agy: Object.freeze({ executable: 'agy', args: ['acp'], family: /./ }),
   // Copilot 订阅会同时提供 Claude / GPT / Gemini 等多家模型；旧值 /claude/i 会把
   // 清单里非 Claude 的条目全部过滤掉（用户看到只有 4 个）。这里放行引擎实际公布的全部模型。
   copilot: Object.freeze({ executable: 'copilot', args: ['--acp', '--stdio'], family: /./ }),

@@ -27,6 +27,8 @@
 
 包内 `family` 正则只是基线过滤，不是部署设置——包是构建产物，写进去的策略会在下次构建时丢失。策略应声明在 profile 里，位于包外、升级不丢：
 
+基线只放行引擎自己公布的模型（`agy`、`copilot` 都是如此），不按厂商写死家族：agy 1.5.20 起除 Gemini 外还公布转售的 `claude-opus-5-5` / `claude-sonnet-5-5`，`copilot` 同样混有 Claude/GPT/Gemini。**引擎没公布的模型不会出现在目录里，插件也不伪造**（例如 Antigravity 的 Nano Banana 图像模型只在 CLI 内部的图像工具里用，不在 ACP 模型清单中，因此选不到）。要隐藏某个已公布的模型，用下面的策略：
+
 ```yaml
 engines:
   copilot:

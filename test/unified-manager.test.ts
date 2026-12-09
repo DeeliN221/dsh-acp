@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { UnifiedManager } from '../src/unified-manager.ts';
-import { cliEnvironment, selectOptions } from '../src/engines.ts';
+import { cliEnvironment, selectOptions, setModelPolicy } from '../src/engines.ts';
 const fixture = resolve('test/unified-mock-agent.ts');
 const alice = { userId: 'alice', device: 'nas' }, bob = { userId: 'bob', device: 'nas' };
 async function setup(t, extra = {}) {
@@ -26,22 +26,27 @@ async function pending(m, s, who = alice) {
 }
 test('dual engines filter actual grouped model options; prepare never prompts; cwd binding immutable', async t => {
   const { m, cwd } = await setup(t);
+  // 两个引擎的 family 基线都放行引擎实际公布的模型，隐藏由 profile 策略表达；
+  // 这里给 agy 一条 deny，验证上报的目录与 configOptions 仍按策略过滤。
+  setModelPolicy({ agy: { models: { deny: ['gpt'] } } });
+  t.after(() => setModelPolicy({}));
   for (const engine of ['agy', 'copilot']) {
     const s = await m.prepare({ ...alice, engine, cwd, dshSessionId: engine });
     assert.equal(s.cwd, cwd); assert.equal(s.engine, engine); assert.equal(s.userId, alice.userId);
     assert(!s.events.some(e => e.type === 'user_message'));
-    const prefix = engine === 'agy' ? 'gemini' : 'claude';
+    const live = engine === 'agy' ? 'gemini-live' : 'claude-live';
     assert(s.models.availableModels.length > 0);
-    // agy 只放行 Gemini 家族；copilot 订阅同时提供 Claude/GPT/Gemini，全部放行（2026-11-30 用户要求）。
     if (engine === 'agy') {
-      assert(s.models.availableModels.every(o => o.modelId.startsWith(prefix)));
-      assert(selectOptions(s.configOptions[0].options).every(o => o.value.startsWith(prefix)));
+      // agy 现在也公布转售的 Claude（claude-opus-5-5 / claude-sonnet-5-5），基线不再只放行 Gemini。
+      assert(s.models.availableModels.some(o => o.modelId.startsWith('claude')));
+      assert(s.models.availableModels.every(o => o.modelId !== 'gpt-other'));
+      assert(selectOptions(s.configOptions[0].options).every(o => o.value !== 'gpt-other'));
       await assert.rejects(m.setModel({ ...alice, id: s.id, modelId: 'gpt-other' }), /advertised/);
     } else {
       assert(s.models.availableModels.some(o => o.modelId.startsWith('claude')));
       assert(s.models.availableModels.some(o => o.modelId === 'gpt-other'));
     }
-    assert.equal(s.modelId, `${prefix}-live`); assert(s.displayName);
+    assert.equal(s.modelId, live); assert(s.displayName);
     await assert.rejects(m.create({ ...alice, engine, cwd, dshSessionId: engine }), /immutable/);
   }
 });

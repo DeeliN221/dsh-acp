@@ -26,9 +26,10 @@ test('bundled baseline is unchanged without a policy', async t => {
   setModelPolicy({});
   assert.equal(allowedModel('copilot', 'claude-opus-5.5', 'Claude Opus 5.5'), true);
   assert.equal(allowedModel('copilot', 'claude-haiku-4.5', 'Claude Haiku 4.5'), true);
-  // agy keeps its /gemini/ baseline: a non-Gemini id stays hidden.
+  // agy 与 copilot 一样放行引擎实际公布的全部模型：1.5.20 起 agy 也公布转售的 Claude，
+  // 隐藏是部署策略（engines.<engine>.models），不再写进包内的 family 基线。
   assert.equal(allowedModel('agy', 'gemini-4-neon', 'Gemini 4 Neon'), true);
-  assert.equal(allowedModel('agy', 'claude-opus-5.5', 'Claude Opus 5.5'), false);
+  assert.equal(allowedModel('agy', 'claude-opus-5-5', 'Claude Opus 5.5'), true);
 });
 
 test('deny hides by substring on id and display name', async t => {
