@@ -21,13 +21,13 @@ type HostContext=ConstructorParameters<typeof MainChatAcp>[0];
 type HostAgentDouble=Parameters<InstanceType<typeof MainChatAcp>['selectModel']>[0];
 /** The seed path reads `session.snapshotEvents`; the fixture Session records raw events. */
 interface FixtureEvent{type:string;data:unknown}
-interface FixtureSession{header:{cwd:string};snapshotEvents?():readonly FixtureEvent[]}
+interface FixtureSession{header:{cwd:string};snapshotEvents?():readonly FixtureEvent[];events?:FixtureEvent[];append?(type:string,data:unknown):unknown}
 /** The Agent fields the Host reads before an ACP-backed Session exists. */
 interface FixtureAgent{id:string;status:string;session:FixtureSession}
 interface NativeModelRequest { provider: string; model: string; reasoningEffort?: string }
 interface NativeCreateRequest { sessionId?: string; workspaceId?: string; cwd?: string }
 const nativeModel = { provider: 'native-official', model: 'deepseek-v4-pro' };
-async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=false,refuseXhigh=false,discoveryIdleMs=undefined,catalogTtlMs=undefined,closeDiscoveryAfterRead=undefined,evictIdle=undefined,blankSessionIdleMs=undefined,sessionIdleMs=undefined,publishFlushMs=0,hostPluginRecords=true}={}){
+async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=false,refuseXhigh=false,discoveryIdleMs=undefined,catalogTtlMs=undefined,closeDiscoveryAfterRead=undefined,evictIdle=undefined,blankSessionIdleMs=undefined,sessionIdleMs=undefined,publishFlushMs=0,hostPluginRecords=true,handoff=false}={}){
  const root=await mkdtemp(join(tmpdir(),'acp-host-lifecycle-')),home=join(root,'home'),cwd=join(root,'cwd');await mkdir(home);await mkdir(cwd);
  const callbacks=new Map(),effects=[],agents=new Map(),createdInputs=[],archivedIds=[],archiveState=[];let provider,refreshes=0,sourceBlank=true;
  const workspace={id:'workspace-1',sessionIds:['native'],async attachSession(id){if(attachFails)throw Error('attach failed');this.sessionIds.push(id);}};
@@ -35,6 +35,7 @@ async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=fals
  const nativeSelections: (NativeModelRequest & { sessionId: string })[] = [];
  const nativeSessions = new Set<FixtureSession>();
  const controller = {
+   externalPromptHandoff: handoff,
    async create(request: NativeCreateRequest) {
      nativeCreates.push(request);
      const sessionId = request.sessionId ?? `native-${nativeCreates.length}`;
@@ -54,6 +55,7 @@ async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=fals
    async selectModel(request: NativeModelRequest & { sessionId: string }) {
      nativeSelections.push(request);
      const { sessionId, ...selected } = request;
+     if (sessionId === 'native' && !agents.has('native')) agents.set('native', { agent: native, events: nativeEvents, injected: [] });
      return { selected };
    },
    async list() {
@@ -79,10 +81,21 @@ async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=fals
    if (at >= 0) archiveState.splice(at, 1);
  };
  const ctx={get(name){return name==='sessionController'?controller:undefined;},logger:{error(){}},effect(fn){effects.push(fn());},on(name,fn){callbacks.set(name,fn);return()=>callbacks.delete(name);},emit(name){if(name==='external-agents/catalog-updated'){refreshes++;if(refreshes<5)queueMicrotask(()=>host.catalog());}},
- sessionProjections:{async register(){return {stateOf:()=>({approval:null,sandbox:null})};}},llm,workspaceRegistry:{list:()=>[workspace],archivedSessionIds:archiveState,archiveSession:archive,unarchiveSession:unarchive},agents:{executionOf:session=>nativeSessions.has(session)?undefined:'acp',get:id=>agents.get(id)?.agent,registerDriver(_name,p){provider=p;return()=>{};},async create(input){
+ sessionProjections:{async register(){return {stateOf:()=>({approval:null,sandbox:null})};},snapshot(session,keys){
+   if(!Array.isArray(keys)||!keys.includes('modelSelection'))return {values:{}};
+   let lastUsed=null,pending=null;
+   for(const event of session.events??[]){
+     if(event.type==='model/selection'){pending=event.data;}
+     else if(event.type==='execution/model-confirmed'){
+       lastUsed=event.data;
+       if(pending&&pending.provider===lastUsed.provider&&pending.model===lastUsed.model)pending=null;
+     }
+   }
+   return {values:{modelSelection:{lastUsed,next:pending??lastUsed}}};
+ }},llm,workspaceRegistry:{list:()=>[workspace],archivedSessionIds:archiveState,archiveSession:archive,unarchiveSession:unarchive},agents:{executionOf:session=>nativeSessions.has(session)?undefined:'acp',get:id=>agents.get(id)?.agent,registerDriver(_name,p){provider=p;return()=>{};},async create(input){
   createdInputs.push(input);
   const inboxState={'next-turn':[],'next-step':[]};
-  const session={header:input.meta,events:[],append(type,data){const event={type,data,seq:session.events.length+1,time:Date.now()};session.events.push(event);if(type==='agent/inbox/spliced')inboxState[data.target]=inboxState[data.target].toSpliced(data.start,data.removedCount??0,...structuredClone(data.inserted));return event;},
+  const session={header:input.meta,events:[],snapshotEvents(){return session.events;},append(type,data){const event={type,data,seq:session.events.length+1,time:Date.now()};session.events.push(event);if(type==='agent/inbox/spliced')inboxState[data.target]=inboxState[data.target].toSpliced(data.start,data.removedCount??0,...structuredClone(data.inserted));return event;},
     ...(hostPluginRecords ? { appendPluginRecord(type: string, data: unknown) { return this.append(type, data); } } : {}),
   };
   const driver=provider.create({ctx,runtime:{createScope:()=>({ctx,dispose:async()=>{}}),agentEvents:()=>({emit(){}})},id:input.sessionId,options:input.agentOptions,session,projections:{inbox:()=>inboxState,modelSelection:()=>({})},lastTurn:0});
@@ -94,9 +107,10 @@ async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=fals
  const host=new MainChatAcp(ctx,{ownerIdentity:{userId:'alice',device:'work'},homeForIdentity:()=>home,workspaceRoot:join(root,'work'),stateDir:join(root,'state'),publishFlushMs,...(discoveryIdleMs===undefined?{}:{discoveryIdleMs}),...(catalogTtlMs===undefined?{}:{catalogTtlMs}),...(closeDiscoveryAfterRead===undefined?{}:{closeDiscoveryAfterRead}),...(evictIdle===undefined?{}:{evictIdle}),...(blankSessionIdleMs===undefined?{}:{blankSessionIdleMs}),...(sessionIdleMs===undefined?{}:{sessionIdleMs}),engines:{agy:engine(true),copilot:engine(false)}});
  await host[Service.init]();
  t.after(async()=>{for(const dispose of effects.reverse())await dispose?.();await host.manager.close();});
- const native:FixtureAgent={id:'native',status:'idle',session:{header:{cwd}}};
+ const nativeEvents:FixtureEvent[]=[];
+ const native:FixtureAgent={id:'native',status:'idle',session:{header:{cwd},events:nativeEvents,append(type,data){nativeEvents.push({type,data});},snapshotEvents(){return nativeEvents;}}};
  nativeSessions.add(native.session);
- return {host,ctx,agents,native,cwd,workspace,controller,llm,createdInputs,nativeCreates,nativeSelections,archivedIds,archiveState,unarchive,callbacks,archive,setSourceBlank:(value:boolean)=>{sourceBlank=value},get refreshes(){return refreshes},select:()=>host.selectModel(native as HostAgentDouble,{provider:'acp:copilot',model:'claude-live'})};
+ return {host,ctx,agents,native,nativeEvents,cwd,workspace,controller,llm,createdInputs,nativeCreates,nativeSelections,archivedIds,archiveState,unarchive,callbacks,archive,setSourceBlank:(value:boolean)=>{sourceBlank=value},get refreshes(){return refreshes},select:()=>host.selectModel(native as HostAgentDouble,{provider:'acp:copilot',model:'claude-live'})};
 }
 test('archive and owner dispose release exact CLI slots while discovery retains its budget',async t=>{
  const h=await setup(t);await h.host.catalog();const probe=h.host.probes.get('copilot');assert(probe);
@@ -273,6 +287,46 @@ test('a switch source the archive set no longer holds keeps the continuation', a
   assert.notEqual(targetId, h.native.id);
   assert.deepEqual(h.nativeCreates, [{ sessionId: targetId, workspaceId: h.workspace.id }]);
   assert.ok(h.archiveState.includes(first.sessionId), 'the empty engine Session is archived');
+});
+
+test('a deferred engine choice opens no Session before the first prompt', async t => {
+  const h = await setup(t, { handoff: true }); await h.host.catalog();
+  const received = await h.host.selectModel(h.native as HostAgentDouble, { provider: 'acp:copilot', model: 'claude-live' });
+  assert.equal(received.sessionId, undefined);
+  assert.deepEqual(h.createdInputs, [], 'selection opens no engine Session');
+  assert.equal(h.nativeEvents.at(-1)?.type, 'model/selection', 'the choice is recorded durably');
+  const handoff = await h.host.handoffPrompt(h.native as HostAgentDouble, { content: [{ type: 'text', text: 'hi' }] });
+  assert.ok(handoff, 'the first prompt materializes the engine');
+  assert.notEqual(handoff.sessionId, h.native.id);
+  assert.equal(h.createdInputs.length, 1);
+  assert.equal(h.agents.get(handoff.sessionId).agent, handoff.agent, 'the returned Agent runs the prompt');
+  assert.ok(h.archiveState.includes(h.native.id), 'the empty source is discarded');
+});
+
+test('a deferred native choice hands the prompt back to the source', async t => {
+  const h = await setup(t, { handoff: true }); await h.host.catalog();
+  await h.host.selectModel(h.native as HostAgentDouble, { provider: 'acp:copilot', model: 'claude-live' });
+  const engine = await h.host.handoffPrompt(h.native as HostAgentDouble, { content: [{ type: 'text', text: 'hi' }] });
+  assert.ok(engine);
+  const agent = h.agents.get(engine.sessionId).agent;
+  // Nothing was sent in the engine Session, so switching back hands the prompt to the source.
+  await h.host.selectModel(agent, nativeModel);
+  assert.deepEqual(h.nativeCreates, [], 'recording the native choice opens no Session');
+  const returned = await h.host.handoffPrompt(agent, { content: [{ type: 'text', text: 'back' }] });
+  assert.equal(returned?.sessionId, h.native.id);
+  assert.equal(returned?.agent, h.native);
+  assert.ok(!h.archiveState.includes(h.native.id), 'the source is restored');
+  assert.ok(h.archiveState.includes(engine.sessionId), 'the empty engine Session is discarded');
+});
+
+test('a deferred switch refuses attachments the engine Session cannot carry', async t => {
+  const h = await setup(t, { handoff: true }); await h.host.catalog();
+  await h.host.selectModel(h.native as HostAgentDouble, { provider: 'acp:copilot', model: 'claude-live' });
+  await assert.rejects(
+    h.host.handoffPrompt(h.native as HostAgentDouble, { content: [{ type: 'image' }] }),
+    (error: { code?: string; isDSHRemoteError?: boolean }) => error?.isDSHRemoteError === true && error.code === 'acp/switch-attachment',
+  );
+  assert.deepEqual(h.createdInputs, []);
 });
 
 test('a blank Session continues without an inherited banner or a native handoff', async t => {
@@ -523,6 +577,8 @@ test('the owning Host records both relay directions when the peer helper rejects
     const { sessionId } = await h.select();
     const { agent, events } = h.agents.get(sessionId);
     assert.equal(events.find(event => event.type === 'plugin:acp/session-bound').data.sourceSessionId, h.native.id);
+    // A source the archive set still treats as empty would be resumed instead of continued.
+    h.setSourceBlank(false);
     const { sessionId: nativeId } = await h.host.selectModel(agent, nativeModel);
     assert.deepEqual(h.agents.get(nativeId).events, [{ type: 'plugin:acp/relay', data: { sourceSessionId: sessionId } }]);
   } finally { stub.failPluginRecords(null); }

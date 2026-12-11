@@ -146,6 +146,8 @@ interface NativeModelSelection { provider: string; model: string; reasoningEffor
 interface SessionController {
   create(request: { sessionId: string } & ({ workspaceId: string } | { cwd: string })): Promise<{ sessionId: string }>;
   selectModel(request: NativeModelSelection & { sessionId: string }): Promise<{ selected: Record<string, unknown> }>;
+  /** Whether this Host materializes a recorded engine choice on the next prompt. */
+  readonly externalPromptHandoff?: boolean;
   /** Session summaries the reuse path reads for a switch source's blankness. */
   list?(
     request: Record<string, never>,
@@ -165,6 +167,8 @@ interface ProjectionSpec<S> {
 
 interface SessionProjections {
   register<S>(spec: ProjectionSpec<S>): Promise<{ stateOf(session: HostSession): S }>;
+  /** Client-visible projection values by key; absent on older Hosts. */
+  snapshot?(session: HostSession, keys?: readonly string[]): { readonly values: Readonly<Record<string, unknown>> } | undefined;
 }
 
 interface WorkspaceEntry { id: string; sessionIds: string[]; attachSession(id: string): Promise<void> }
@@ -272,6 +276,8 @@ export const AcpSelectionCode = Object.freeze({
   modelUnavailable: 'acp/model-unavailable',
   /** The engine CLI could not be started, bound to, or switched. */
   engineUnavailable: 'acp/engine-unavailable',
+  /** A deferred engine switch cannot carry the message's attachments. */
+  attachmentBlocked: 'acp/switch-attachment',
 });
 /** One declared selection failure code. */
 export type AcpSelectionFailureCode = typeof AcpSelectionCode[keyof typeof AcpSelectionCode];
@@ -1210,7 +1216,9 @@ export class MainChatAcp extends Service {
           `「${request.provider}/${request.model}」不是 ACP 引擎模型，这个对话也没有绑定引擎：请直接选择本机的模型；要改用订阅引擎，请选择引擎模型（会新建 ACP 会话）。`,
           { provider: request.provider, model: request.model, sessionId: agent.id });
       }
-      return this.continueOnNative(agent, request);
+      return this.handoffSupported()
+        ? this.recordSelection(agent, request.provider, request.model, request.reasoningEffort)
+        : this.continueOnNative(agent, request);
     }
     let binding = this.bindings.get(agent.id);
     if (binding && binding.engine === engine) {
@@ -1255,9 +1263,31 @@ export class MainChatAcp extends Service {
         }
       });
     }
-    // A new full Agent owns the chosen engine. Create the Host Session immediately
-    // with a deferred binding and warm the external CLI asynchronously in the
-    // background so the frontend model switch never blocks for seconds.
+    // A new full Agent owns the chosen engine. A Host that hands deferred engine
+    // work over on the next prompt records the choice here; otherwise the engine
+    // Session is created eagerly, exactly as older Hosts expect.
+    if (this.handoffSupported()) {
+      return this.recordSelection(agent, request.provider, request.model, request.reasoningEffort);
+    }
+    const created = await this.createEngineSession(agent, engine, request);
+    return { selected: created.selected, sessionId: created.sessionId };
+  }
+  /**
+   * Create the engine Session one cross-engine prompt needs: a deferred engine
+   * binding, the source's seed and setup replay, its workspace slot, and the
+   * engine CLI warming in the background.
+   * @param agent - Session the engine choice was made in.
+   * @param engine - engine that will run the new Session.
+   * @param request - provider, model and optional reasoning effort to confirm.
+   * @returns the new Session and its confirmed selection.
+   */
+  private async createEngineSession(
+    agent: HostAgent,
+    engine: EngineName,
+    request: { provider: string; model: string; reasoningEffort?: string },
+  ): Promise<{ selected: Record<string, unknown>; sessionId: string }> {
+    // Create the engine Session with a deferred binding and warm the external CLI
+    // asynchronously in the background so the caller is never blocked for seconds.
     const sessionId = 'session-' + randomUUID();
     const cwd = agent.session.header.cwd;
     const displayName = this.modelDisplayName(engine, request.model);
@@ -1271,6 +1301,7 @@ export class MainChatAcp extends Service {
         { engine, provider: request.provider, model: request.model, sessionId: agent.id });
     }
     const inherited = this.inheritedSeed(agent);
+    let binding = this.bindings.get(agent.id);
     let created: CreatedAgent | undefined;
     let newPreparedId: string | undefined;
     let stage = 'create-engine-session';
@@ -1358,6 +1389,129 @@ export class MainChatAcp extends Service {
         { engine, provider: request.provider, model: request.model, stage, cause: causeExcerpt(diagnosticMessage(error)) });
     }
   }
+  /**
+   * Whether this Host materializes a recorded engine choice on the next prompt.
+   * A Host without it can only run an engine Session that was opened eagerly.
+   */
+  private handoffSupported(): boolean {
+    const controller = this.host.get('sessionController') as SessionController | undefined;
+    return controller?.externalPromptHandoff === true;
+  }
+
+  /** The Host's own model-selection fold: the confirmed choice and the next one. */
+  private selectionView(agent: HostAgent): { readonly lastUsed?: ModelSelection | null; readonly next?: ModelSelection | null } | undefined {
+    const snapshot = this.host.sessionProjections.snapshot?.(agent.session, ['modelSelection']);
+    return (snapshot?.values.modelSelection as { readonly lastUsed?: ModelSelection | null; readonly next?: ModelSelection | null } | null | undefined) ?? undefined;
+  }
+
+  /**
+   * The engine work one prompt still has to materialize: the effective
+   * selection's engine group when it differs from the engine this Session runs.
+   */
+  private handoffTarget(agent: HostAgent): { readonly engine?: EngineName; readonly selection: ModelSelection } | undefined {
+    const selection = this.selectionView(agent)?.next;
+    if (selection === undefined || selection === null) return undefined;
+    const engine = engineFor(selection.provider);
+    const execution = this.host.agents.executionOf(agent.session);
+    if (engine === undefined) return execution === 'acp' ? { selection } : undefined;
+    if (execution !== 'acp') return { engine, selection };
+    const binding = this.bindings.get(agent.id);
+    // Without a binding the Session cannot prove a different engine; leave it be.
+    return binding === undefined || binding.engine === engine ? undefined : { engine, selection };
+  }
+
+  /**
+   * Record one selection the conversation does not run yet.
+   *
+   * The engine Session (or the native continuation) is created by the first
+   * prompt that needs it, so picking an engine opens no empty conversation and
+   * switching back before sending changes nothing at all.
+   * @param agent - Session whose selection changes.
+   * @param provider - provider route of the target model.
+   * @param model - provider-owned model id.
+   * @param reasoningEffort - explicit effort for the target model.
+   * @returns the recorded selection.
+   */
+  private async recordSelection(
+    agent: HostAgent,
+    provider: string,
+    model: string,
+    reasoningEffort?: string,
+  ): Promise<{ selected: Record<string, unknown> }> {
+    const selection = { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) };
+    const engine = engineFor(provider);
+    if (engine !== undefined) {
+      const displayName = this.modelDisplayName(engine, model);
+      if (!allowedModel(engine, model, displayName)) {
+        throw acpSelectionFailure(AcpSelectionCode.modelUnavailable,
+          `「${labels[engine]}」当前没有公布模型「${displayName}」：它可能已被本机的模型可见性策略隐藏，或该订阅尚未登录。请刷新模型列表；要使用它，请先在官方 CLI 里完成登录。`,
+          { engine, provider, model });
+      }
+      if (!agent.session.header.cwd) {
+        throw acpSelectionFailure(AcpSelectionCode.requiresEngineSession,
+          `「${labels[engine]}/${displayName}」由 ACP 引擎执行，选中它会新建一个引擎会话；这个对话没有工作目录，无法为它建立引擎会话。请换一个有工作目录的对话，或改选本机模型。`,
+          { engine, provider, model, sessionId: agent.id });
+      }
+      const recorded: ModelSelection = { execution: 'acp', provider, model, displayName };
+      agent.session.append('model/selection', recorded);
+      return { selected: recorded as unknown as Record<string, unknown> };
+    }
+    const llm = this.host.llm;
+    if (!llm) throw new Error('原生模型选择不可用');
+    if (!await llm.isModelInCatalog(provider, model)) throw new Error('Select an available model before sending a message.');
+    await llm.resolveCallConfig(selection);
+    agent.session.append('model/selection', selection);
+    return { selected: selection as unknown as Record<string, unknown> };
+  }
+
+  /**
+   * Materialize the recorded engine choice for the one prompt that needs it.
+   *
+   * The Host calls this before admitting a prompt. The engine Session (or the
+   * native continuation) is created here with the same seed and workspace rules
+   * as the eager path, the source keeps the model it actually runs, and the
+   * prompt is admitted through the returned Agent.
+   * @param agent - Session the prompt addressed.
+   * @param request - prompt about to be admitted.
+   * @returns the Agent that must run the prompt instead, or undefined when the
+   *   Session already runs the effective selection.
+   */
+  async handoffPrompt(
+    agent: HostAgent,
+    request: { readonly content: ReadonlyArray<{ readonly type?: unknown; readonly [key: string]: unknown }> },
+  ): Promise<{ agent: HostAgent; sessionId: string } | undefined> {
+    const target = this.handoffTarget(agent);
+    if (target === undefined) return undefined;
+    if (request.content.some(part => part.type !== 'text')) {
+      throw acpSelectionFailure(AcpSelectionCode.attachmentBlocked,
+        '切换引擎后的第一条消息不能携带附件：请先移除附件再发送，或选回原来的引擎。',
+        { provider: target.selection.provider, model: target.selection.model, sessionId: agent.id });
+    }
+    const model = target.selection.model;
+    if (typeof model !== 'string' || model === '') return undefined;
+    const selection = {
+      provider: target.selection.provider,
+      model,
+      ...(target.selection.reasoningEffort === undefined ? {} : { reasoningEffort: target.selection.reasoningEffort }),
+    };
+    const restored = this.selectionView(agent)?.lastUsed ?? undefined;
+    const { sessionId } = target.engine === undefined
+      ? await this.continueOnNative(agent, selection)
+      : await this.createEngineSession(agent, target.engine, selection);
+    const created = this.host.agents.get(sessionId);
+    if (!created) {
+      throw acpSelectionFailure(AcpSelectionCode.engineUnavailable, '引擎会话尚未就绪，请重试。', { sessionId });
+    }
+    if (restored !== undefined) agent.session.append('model/selection', restored);
+    this.recordDiagnostic('handoff:prompt', {
+      sourceSessionId: agent.id,
+      targetSessionId: sessionId,
+      provider: selection.provider,
+      model: selection.model,
+    });
+    return { agent: created, sessionId };
+  }
+
 }
 export const name = 'dsh-acp';
 export const inject = MainChatAcp.inject;

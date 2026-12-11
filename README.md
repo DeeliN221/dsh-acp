@@ -58,6 +58,7 @@ policyFile: /mnt/shared/dsh/model-policy.json   # 可选，优先于上面的列
 | `acp/model-requires-engine-session` | 只能由引擎会话执行，而当前会话无法换成引擎会话（如没有工作目录） | 换一个对话，或改选本机模型 |
 | `acp/model-unavailable` | 引擎未公布该模型（可见性策略隐藏或订阅未登录） | 刷新模型列表；先在官方 CLI 完成登录 |
 | `acp/engine-unavailable` | 引擎会话没建起来，或引擎没有接受这次切换 | 检查该设备 CLI 的登录与运行状态后重试 |
+| `acp/switch-attachment` | 待切换后的第一条消息带附件，引擎会话无法携带 | 移除附件后发送，或选回原引擎 |
 
 渠道客户端要按 code 映射自己的文案；**未映射的 code 会落到客户端自己的通用兜底**（dsh-im 5.11.2 只识别 `agent-busy`、`session-not-found`、`session/model-unavailable`、`model-selection-mismatch` 等少数 code，因此还需补一层映射，或改成采纳 `sessionId`）。
 
@@ -81,7 +82,7 @@ peer 范围是 `>=0.2.3 <0.3.0`。若部署核心是预发布版（例如 `0.2.3
 
 ## 行为与限制
 
-- **模型**：同一引擎内切换模型等待 ACP 确认。切到另一订阅时，新建 DSH 会话保留可见历史，外部 CLI 自行维护执行上下文。新会话记录直接来源会话 ID，空白会话也保留这条记录。
+- **模型**：同一引擎内切换模型等待 ACP 确认。切到另一订阅（或从订阅切回本机模型）时，Host 支持 `externalPromptHandoff` 就只记录这条待切换选择，不立刻建会话；第一条消息发送时才建立引擎会话（保留可见历史，外部 CLI 自行维护执行上下文），并把这条消息交给它。切回原引擎或本机模型前没发送，就什么都不建。引擎会话记录直接来源会话 ID，空白来源也保留这条记录。
 - **切回原生模型**：用 Host 的原生入口在同一工作区创建普通会话并选择模型。目标使用原生默认权限和 Agent 预设，首次原生回合之前仍可选择预设。原 ACP 会话保留完整记录。有可见历史时，新会话只在原生上下文队列加入一条交接摘要（最多 6000 字符），供下一次提示使用。原文节录导出到 `<stateDir>/handoffs/<会话>.md`，摘要附来源会话 ID 和按需读取路径。日志记在 `diagnostics.jsonl`（`stage: continue-on-native`）。源 ACP 会话没有任何可见历史时不值得保留，切回后随即归档，侧栏不会留下多余的空白对话。
 - **输入**：支持文本；仅在绑定引擎的 ACP `initialize` 声明 `promptCapabilities.image` 时支持图片；不支持文件输入。DSH 侧上下文（`Agent.inject` 排队的内容、`agent/pre-step` 上记忆召回等中间件返回的消息）在**下一轮 prompt 前置合并**注入，不打断回合；合并条数与字符数写 `plugin:acp/diagnostic`（`kind: "prompt-context"`）留痕。
 - **插话**：不是回合内 steering——取消当前回合后把插话与原指令合并重发一次（已产生工具副作用时只重发插话）；重发前按下停止则不再发送。
