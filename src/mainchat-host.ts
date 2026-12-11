@@ -949,6 +949,13 @@ export class MainChatAcp extends Service {
       if (prevBinding) {
         void this.manager.suspendSession({ ...this.identity, id: prevBinding.id }, 'switched_to_native').catch(() => {});
       }
+      // Leaving an unprompted ACP Session would strand an empty conversation in
+      // the sidebar: the native continuation is where the user lands, and an
+      // empty log carries nothing a later resume could read.
+      if (notice === undefined) {
+        try { await this.host.workspaceRegistry.archiveSession?.(agent.id); }
+        catch (error) { await this.recordFailure('continue-on-native:archive-source', error); }
+      }
       await this.flushPublishedSession();
       return { selected, sessionId };
     } catch (error) {

@@ -183,6 +183,8 @@ test('switching from ACP creates an ordinary native Session in the same workspac
   assert.match(text, /已核对记录/);
   assert.doesNotMatch(text, /SOURCE-PRESET|SOURCE-GOAL|AUTOMATIC-GOAL-ROUND|danger-full-access|接力预算/);
   assert.doesNotMatch(await readFile(join(h.host.config.stateDir, 'handoffs', `${sessionId}.md`), 'utf8'), /AUTOMATIC-GOAL-ROUND/);
+  // A conversation with content stays in the sidebar; only the empty one was discarded.
+  assert.deepEqual(h.archivedIds, [h.native.id]);
 });
 
 test('an oversized subscription history is bounded on a native continuation and leaves a digest', async t => {
@@ -270,6 +272,9 @@ test('a blank Session continues without an inherited banner or a native handoff'
   const target = h.agents.get(targetId);
   assert.deepEqual(target.events, [{ type: 'plugin:acp/relay', data: { sourceSessionId: first.sessionId } }]);
   assert.deepEqual(target.injected, []);
+  // The empty ACP conversation is left archived: the native continuation is the
+  // only conversation the switch keeps, so the sidebar carries no extra blank row.
+  assert.deepEqual(h.archivedIds, [h.native.id, first.sessionId]);
 });
 
 for (const failure of ['catalog', 'call config', 'creation', 'workspace attach', 'model selection'] as const) {
@@ -319,6 +324,12 @@ test('cross-engine selectModel returns asynchronously while warming CLI in backg
   const agent1 = h.agents.get(first.sessionId).agent;
   await h.host.warmups.get(first.sessionId);
   assert.equal(await h.host.manager.isLive({ ...h.host.identity, id: h.host.bindings.get(first.sessionId).id }), true);
+  // Content keeps the ACP conversation resumable, so switching back suspends its CLI
+  // instead of discarding it.
+  agent1.session.snapshotEvents = () => [
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'user/message', data: { id: 'u1', role: 'user', content: [{ type: 'text', text: 'KEEP-ME' }] } },
+  ];
   // Switching back to native suspends the old ACP CLI process so no idle CLI lingers.
   await h.host.selectModel(agent1, { provider: 'native-official', model: 'deepseek-v4-pro' });
   for (let i = 0; i < 50 && await h.host.manager.isLive({ ...h.host.identity, id: h.host.bindings.get(first.sessionId).id }); i++) {
