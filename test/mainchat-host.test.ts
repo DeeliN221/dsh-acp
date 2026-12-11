@@ -236,6 +236,19 @@ test('an oversized subscription history is bounded on a native continuation and 
   assert.equal(record.export, basename(pointer));
 });
 
+test('an ACP source whose history this Host cannot enumerate is never discarded', async t => {
+  const h = await setup(t); await h.host.catalog();
+  const first = await h.select();
+  await h.host.warmups.get(first.sessionId);
+  const agent = h.agents.get(first.sessionId).agent;
+  // An older Host exposes no event snapshot: emptiness is unknown, so the source stays.
+  agent.session = { header: agent.session.header };
+  h.workspace.sessionIds = h.workspace.sessionIds.filter(id => id !== first.sessionId);
+  const { sessionId: targetId } = await h.host.selectModel(agent, nativeModel);
+  assert.ok(targetId);
+  assert.deepEqual(h.archivedIds, [h.native.id]);
+});
+
 test('a blank Session continues without an inherited banner or a native handoff', async t => {
   const h = await setup(t); await h.host.catalog();
   // Real brand-new DSH sessions carry permission/sandbox/approval setup events but zero messages.

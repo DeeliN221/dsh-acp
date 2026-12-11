@@ -951,8 +951,9 @@ export class MainChatAcp extends Service {
       }
       // Leaving an unprompted ACP Session would strand an empty conversation in
       // the sidebar: the native continuation is where the user lands, and an
-      // empty log carries nothing a later resume could read.
-      if (notice === undefined) {
+      // empty log carries nothing a later resume could read. A Host without the
+      // event snapshot cannot prove that, so its source always stays.
+      if (notice === undefined && typeof agent.session.snapshotEvents === 'function') {
         try { await this.host.workspaceRegistry.archiveSession?.(agent.id); }
         catch (error) { await this.recordFailure('continue-on-native:archive-source', error); }
       }
