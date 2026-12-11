@@ -146,6 +146,11 @@ interface NativeModelSelection { provider: string; model: string; reasoningEffor
 interface SessionController {
   create(request: { sessionId: string } & ({ workspaceId: string } | { cwd: string })): Promise<{ sessionId: string }>;
   selectModel(request: NativeModelSelection & { sessionId: string }): Promise<{ selected: Record<string, unknown> }>;
+  /** Session summaries the reuse path reads for a switch source's blankness. */
+  list?(
+    request: Record<string, never>,
+    signal?: AbortSignal,
+  ): Promise<{ items: ReadonlyArray<{ sessionId: string; blank?: boolean }> }>;
 }
 
 interface ApprovalService { request(request: unknown): Promise<unknown> }
@@ -168,6 +173,7 @@ interface WorkspaceRegistry {
   list(): WorkspaceEntry[];
   readonly archivedSessionIds?: readonly string[];
   archiveSession?(sessionId: string): Promise<void>;
+  unarchiveSession?(sessionId: string): Promise<void>;
 }
 
 interface LlmService {
@@ -910,6 +916,77 @@ export class MainChatAcp extends Service {
     if (handoff && !agent.inbox?.nextStep.some(message => message.id === handoff.id)) agent.inject(handoff);
   }
 
+  /** The Session an engine switch recorded as its source, when it recorded one. */
+  private switchedFrom(agent: HostAgent): string | undefined {
+    const events = agent.session.snapshotEvents?.() ?? [];
+    for (let index = events.length - 1; index >= 0; index--) {
+      const event = events[index] as { type?: unknown; data?: unknown } | undefined;
+      if (event?.type !== 'plugin:acp/session-bound') continue;
+      const source = (event.data as { sourceSessionId?: unknown } | null | undefined)?.sourceSessionId;
+      return typeof source === 'string' && source.length > 0 ? source : undefined;
+    }
+    return undefined;
+  }
+
+  /** Whether a switch source is still the empty conversation the engine switch left behind. */
+  private async switchSourceIsBlank(controller: SessionController, sessionId: string): Promise<boolean> {
+    try {
+      const { items } = await controller.list?.({}) ?? { items: [] };
+      return items.find(item => item.sessionId === sessionId)?.blank === true;
+    } catch (error) {
+      await this.recordFailure('select:native:source-list', error);
+      return false;
+    }
+  }
+
+  /**
+   * Return an unprompted engine switch to the native Session it started from.
+   *
+   * An engine switch opens its own Host Session because the execution binding is
+   * fixed, so a native continuation of an empty engine Session would be a second
+   * empty conversation. When that engine Session never left a message, the switch
+   * belongs back in its recorded source: the source is restored, the empty engine
+   * Session archived, and the client continues where it was.
+   *
+   * @param agent - engine Session the user is leaving.
+   * @param selection - native model to confirm on the source.
+   * @returns the source continuation, or undefined when the switch cannot return.
+   */
+  private async returnToSwitchSource(
+    agent: HostAgent,
+    selection: NativeModelSelection,
+  ): Promise<{ selected: Record<string, unknown>; sessionId: string } | undefined> {
+    const source = this.switchedFrom(agent);
+    if (source === undefined) return undefined;
+    // A source this plugin owns is another engine Session in a chain; only the
+    // native conversation the user came from can be resumed in place.
+    if (this.bindings.has(source)) return undefined;
+    const registry = this.host.workspaceRegistry;
+    if (registry.archivedSessionIds?.includes(source) !== true) return undefined;
+    if (typeof registry.unarchiveSession !== 'function') return undefined;
+    const controller = this.host.get('sessionController') as SessionController | undefined;
+    if (!controller || typeof controller.list !== 'function') return undefined;
+    if (!await this.switchSourceIsBlank(controller, source)) return undefined;
+    let selected: Record<string, unknown>;
+    try {
+      ({ selected } = await controller.selectModel({ sessionId: source, ...selection }));
+    } catch (error) {
+      await this.recordFailure('select:native:source', error);
+      return undefined;
+    }
+    try { await registry.unarchiveSession(source); }
+    catch (error) { await this.recordFailure('select:native:unarchive-source', error); }
+    const prevBinding = this.bindings.get(agent.id);
+    if (prevBinding) {
+      void this.manager.suspendSession({ ...this.identity, id: prevBinding.id }, 'switched_to_native').catch(() => {});
+    }
+    try { await registry.archiveSession?.(agent.id); }
+    catch (error) { await this.recordFailure('select:native:archive-engine', error); }
+    this.recordDiagnostic('continue-on-native:source', { sourceSessionId: source, engineSessionId: agent.id });
+    await this.flushPublishedSession();
+    return { selected, sessionId: source };
+  }
+
   /** Use ordinary native creation and model selection, with ACP history as queued context. */
   async continueOnNative(agent: HostAgent, request: NativeModelSelection): Promise<{ selected: Record<string, unknown>; sessionId: string }> {
     const { provider, model, reasoningEffort } = request;
@@ -928,6 +1005,12 @@ export class MainChatAcp extends Service {
       const cwd = agent.session.header.cwd;
       if (!cwd) throw new Error('会话缺少工作目录');
       const notice = await this.relayNotice(agent);
+      // An engine switch that never left a message goes back to the conversation
+      // it came from instead of opening one more empty native Session.
+      if (notice === undefined) {
+        const returned = await this.returnToSwitchSource(agent, selection);
+        if (returned) return returned;
+      }
       targetSessionId = 'session-' + randomUUID();
       const { sessionId } = await controller.create({
         sessionId: targetSessionId,

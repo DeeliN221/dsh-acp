@@ -29,7 +29,7 @@ interface NativeCreateRequest { sessionId?: string; workspaceId?: string; cwd?: 
 const nativeModel = { provider: 'native-official', model: 'deepseek-v4-pro' };
 async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=false,refuseXhigh=false,discoveryIdleMs=undefined,catalogTtlMs=undefined,closeDiscoveryAfterRead=undefined,evictIdle=undefined,blankSessionIdleMs=undefined,sessionIdleMs=undefined,publishFlushMs=0,hostPluginRecords=true}={}){
  const root=await mkdtemp(join(tmpdir(),'acp-host-lifecycle-')),home=join(root,'home'),cwd=join(root,'cwd');await mkdir(home);await mkdir(cwd);
- const callbacks=new Map(),effects=[],agents=new Map(),createdInputs=[],archivedIds=[];let provider,refreshes=0;
+ const callbacks=new Map(),effects=[],agents=new Map(),createdInputs=[],archivedIds=[],archiveState=[];let provider,refreshes=0,sourceBlank=true;
  const workspace={id:'workspace-1',sessionIds:['native'],async attachSession(id){if(attachFails)throw Error('attach failed');this.sessionIds.push(id);}};
  const nativeCreates: NativeCreateRequest[] = [];
  const nativeSelections: (NativeModelRequest & { sessionId: string })[] = [];
@@ -56,6 +56,10 @@ async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=fals
      const { sessionId, ...selected } = request;
      return { selected };
    },
+   async list() {
+     // The reuse path asks whether the switch source is still the empty conversation it left.
+     return { items: [{ sessionId: 'native', blank: sourceBlank }] };
+   },
  };
  const llm = {
    register() { return () => {}; },
@@ -67,10 +71,15 @@ async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=fals
  // Record before emitting so release sees the archived state, as on the Host.
  const archive = async id => {
    archivedIds.push(id);
+   if (!archiveState.includes(id)) archiveState.push(id);
    await callbacks.get('workspace/session-archived')({ sessionId: id });
  };
+ const unarchive = async id => {
+   const at = archiveState.indexOf(id);
+   if (at >= 0) archiveState.splice(at, 1);
+ };
  const ctx={get(name){return name==='sessionController'?controller:undefined;},logger:{error(){}},effect(fn){effects.push(fn());},on(name,fn){callbacks.set(name,fn);return()=>callbacks.delete(name);},emit(name){if(name==='external-agents/catalog-updated'){refreshes++;if(refreshes<5)queueMicrotask(()=>host.catalog());}},
- sessionProjections:{async register(){return {stateOf:()=>({approval:null,sandbox:null})};}},llm,workspaceRegistry:{list:()=>[workspace],archivedSessionIds:archivedIds,archiveSession:archive},agents:{executionOf:session=>nativeSessions.has(session)?undefined:'acp',get:id=>agents.get(id)?.agent,registerDriver(_name,p){provider=p;return()=>{};},async create(input){
+ sessionProjections:{async register(){return {stateOf:()=>({approval:null,sandbox:null})};}},llm,workspaceRegistry:{list:()=>[workspace],archivedSessionIds:archiveState,archiveSession:archive,unarchiveSession:unarchive},agents:{executionOf:session=>nativeSessions.has(session)?undefined:'acp',get:id=>agents.get(id)?.agent,registerDriver(_name,p){provider=p;return()=>{};},async create(input){
   createdInputs.push(input);
   const inboxState={'next-turn':[],'next-step':[]};
   const session={header:input.meta,events:[],append(type,data){const event={type,data,seq:session.events.length+1,time:Date.now()};session.events.push(event);if(type==='agent/inbox/spliced')inboxState[data.target]=inboxState[data.target].toSpliced(data.start,data.removedCount??0,...structuredClone(data.inserted));return event;},
@@ -87,7 +96,7 @@ async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=fals
  t.after(async()=>{for(const dispose of effects.reverse())await dispose?.();await host.manager.close();});
  const native:FixtureAgent={id:'native',status:'idle',session:{header:{cwd}}};
  nativeSessions.add(native.session);
- return {host,ctx,agents,native,cwd,workspace,controller,llm,createdInputs,nativeCreates,nativeSelections,archivedIds,callbacks,archive,get refreshes(){return refreshes},select:()=>host.selectModel(native as HostAgentDouble,{provider:'acp:copilot',model:'claude-live'})};
+ return {host,ctx,agents,native,cwd,workspace,controller,llm,createdInputs,nativeCreates,nativeSelections,archivedIds,archiveState,unarchive,callbacks,archive,setSourceBlank:(value:boolean)=>{sourceBlank=value},get refreshes(){return refreshes},select:()=>host.selectModel(native as HostAgentDouble,{provider:'acp:copilot',model:'claude-live'})};
 }
 test('archive and owner dispose release exact CLI slots while discovery retains its budget',async t=>{
  const h=await setup(t);await h.host.catalog();const probe=h.host.probes.get('copilot');assert(probe);
@@ -249,6 +258,23 @@ test('an ACP source whose history this Host cannot enumerate is never discarded'
   assert.deepEqual(h.archivedIds, [h.native.id]);
 });
 
+test('a switch source the archive set no longer holds keeps the continuation', async t => {
+  const h = await setup(t); await h.host.catalog();
+  h.native.session.snapshotEvents = () => [
+    { type: 'permission/preset', data: { preset: 'danger-full-access' } },
+  ];
+  const first = await h.select();
+  // The user restored the source before switching back: it is live again, so the
+  // engine Session's empty log is continued in its own native Session instead.
+  await h.unarchive(h.native.id);
+  const agent = h.agents.get(first.sessionId).agent;
+  agent.session.snapshotEvents = () => [];
+  const { sessionId: targetId } = await h.host.selectModel(agent, nativeModel);
+  assert.notEqual(targetId, h.native.id);
+  assert.deepEqual(h.nativeCreates, [{ sessionId: targetId, workspaceId: h.workspace.id }]);
+  assert.ok(h.archiveState.includes(first.sessionId), 'the empty engine Session is archived');
+});
+
 test('a blank Session continues without an inherited banner or a native handoff', async t => {
   const h = await setup(t); await h.host.catalog();
   // Real brand-new DSH sessions carry permission/sandbox/approval setup events but zero messages.
@@ -274,19 +300,20 @@ test('a blank Session continues without an inherited banner or a native handoff'
 
   const agent = h.agents.get(first.sessionId).agent;
   agent.session.snapshotEvents = () => [
+    { type: 'plugin:acp/session-bound', data: { engine: 'copilot', sourceSessionId: h.native.id } },
     { type: 'permission/preset', data: { preset: 'danger-full-access' } },
     { type: 'sandbox/mode', data: { mode: 'danger-full-access' } },
     { type: 'approval/policy', data: { policy: 'ask' } },
   ];
-  h.workspace.sessionIds = h.workspace.sessionIds.filter(id => id !== first.sessionId);
-  const { sessionId: targetId } = await h.host.selectModel(agent, nativeModel);
-  assert.deepEqual(h.nativeCreates, [{ sessionId: targetId, cwd: h.cwd }]);
-  assert.deepEqual(h.nativeSelections, [{ sessionId: targetId, ...nativeModel }]);
-  const target = h.agents.get(targetId);
-  assert.deepEqual(target.events, [{ type: 'plugin:acp/relay', data: { sourceSessionId: first.sessionId } }]);
-  assert.deepEqual(target.injected, []);
-  // The empty ACP conversation is left archived: the native continuation is the
-  // only conversation the switch keeps, so the sidebar carries no extra blank row.
+  const { sessionId: targetId, selected } = await h.host.selectModel(agent, nativeModel);
+  // Nothing was sent in the engine Session, so the switch goes back to the
+  // conversation it came from instead of opening a second empty native Session.
+  assert.equal(targetId, h.native.id);
+  assert.deepEqual(selected, nativeModel);
+  assert.deepEqual(h.nativeCreates, []);
+  assert.deepEqual(h.nativeSelections, [{ sessionId: h.native.id, ...nativeModel }]);
+  assert.ok(!h.archiveState.includes(h.native.id), 'the source is restored');
+  assert.ok(h.archiveState.includes(first.sessionId), 'the empty engine Session is archived');
   assert.deepEqual(h.archivedIds, [h.native.id, first.sessionId]);
 });
 
@@ -296,6 +323,9 @@ for (const failure of ['catalog', 'call config', 'creation', 'workspace attach',
     const { sessionId } = await h.select();
     await h.host.warmups.get(sessionId);
     const agent = h.agents.get(sessionId).agent;
+    // A source that still looks resumable would take the reuse path; these cases
+    // assert the continuation failures, so the source is reported as changed.
+    h.setSourceBlank(false);
     const binding = h.host.bindings.get(sessionId);
     const sourceIdentity = { ...h.host.identity, id: binding.id };
     const archivesBeforeSwitch = h.archivedIds.length;
