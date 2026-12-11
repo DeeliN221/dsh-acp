@@ -43,6 +43,26 @@ policyFile: /mnt/shared/dsh/model-policy.json   # 可选，优先于上面的列
 
 匹配对象是 `"<modelId> <displayName>"`，`*` 是唯一通配符，deny 优先于 allow。`policyFile` 是 JSON（`{"engines": {...}}`），每次刷新模型目录（设置 → 刷新模型列表）重新读取，改完无需重启；文件缺失或无效不会清空目录，最后一次有效策略继续生效。
 
+## 模型选择边界：引擎模型不在原地执行
+
+引擎模型是 **ACP 会话**的模型，不是本机的 LLM 路由（`listModels()` 恒为空），原生会话执行不了它。所以从普通会话里选中引擎模型只有两种结果：
+
+- **新开一个引擎会话**：返回 `{ selected, sessionId }`，源会话的可见历史交接过去。**调用方必须采纳这个 `sessionId`**：网页选择器会切到新会话；做不到的渠道客户端（例如 dsh-im `/model` 只重读原会话的模型）会看到“模型切换失败”。这类客户端不应把 `acp:*` 分组放进会话内模型列表；要保留的话，至少要在 `sessionId` 与请求会话不一致时提示“该模型会新建 ACP 会话”。
+- **拒绝，并给出可行动的错误**：会话没有工作目录、引擎没公布该模型（可见性策略或未登录）、引擎会话建不起来、或当前回合还在跑。
+
+拒绝不再落到泛化的“模型切换失败，请稍后重试。”：插件抛出带稳定 code 的 Remote failure（结构化 `isDSHRemoteError` 标记，Host 核心与网关原样透传）。浏览器按 `code: message` 显示，渠道客户端按 code 映射自己的文案：
+
+| code | 含义 | 客户端应呈现 |
+| --- | --- | --- |
+| `acp/selection-busy` | 上一回合未结束 | 等回合结束或先停止再切换 |
+| `acp/model-requires-engine-session` | 只能由引擎会话执行，而当前会话无法换成引擎会话（如没有工作目录） | 换一个对话，或改选本机模型 |
+| `acp/model-unavailable` | 引擎未公布该模型（可见性策略隐藏或订阅未登录） | 刷新模型列表；先在官方 CLI 完成登录 |
+| `acp/engine-unavailable` | 引擎会话没建起来，或引擎没有接受这次切换 | 检查该设备 CLI 的登录与运行状态后重试 |
+
+渠道客户端要按 code 映射自己的文案；**未映射的 code 会落到客户端自己的通用兜底**（dsh-im 5.11.2 只识别 `agent-busy`、`session-not-found`、`session/model-unavailable`、`model-selection-mismatch` 等少数 code，因此还需补一层映射，或改成采纳 `sessionId`）。
+
+由此得到的三条保证：失败时**源会话保持原模型**，绝不会被写进一条本机执行不了的引擎路由；引擎路由**不进原生模型目录**，部署默认模型与新建普通会话都不受影响；目录里的引擎模型行带 `ACP 引擎` 标签和描述，网页选择器与 IM `/models` 都会显示，选之前就能区分。
+
 ## 版本门槛与豁免
 
 peer 范围是 `>=0.2.3 <0.3.0`。若部署核心是预发布版（例如 `0.2.3-alpha.3`），semver 上低于 `0.2.3`，Host 启动时会禁用该插件行并打印 `disabling profile plugin row "dsh-acp"`。此时在 profile 的 `compatibility.json` 登记精确豁免（或用插件管理器登记同一对 `插件@版本 / 核心版本`）：

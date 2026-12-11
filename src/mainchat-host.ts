@@ -208,7 +208,13 @@ interface HostBinding extends Omit<Binding, 'cwd'> {
   acpSessionId?: string;
 }
 
-interface ModelEntry { id: string; name: string; description: string }
+interface ModelEntry {
+  id: string;
+  name: string;
+  description: string;
+  /** Display tag beside the name; the Host never routes by it. */
+  badge?: { text: string | Record<string, string>; tone: 'neutral' | 'info' | 'success' | 'warning' };
+}
 
 interface CatalogGroup { id: string; name: string; models: ModelEntry[] }
 
@@ -230,6 +236,70 @@ const engineFor = (provider: string): EngineName | undefined =>
   ({ 'acp:agy': 'agy', 'acp:copilot': 'copilot' } as Record<string, EngineName | undefined>)[provider];
 const labels: Record<EngineName, string> = { agy: 'Google Antigravity', copilot: 'GitHub Copilot' };
 const providers: readonly string[] = Object.freeze(['acp:agy', 'acp:copilot']);
+/**
+ * Display tag every engine model carries in the shared model catalog.
+ *
+ * One selector lists Magpie routes and engine models together, but an engine
+ * model cannot run in the Session that picks it — it opens an engine Session.
+ * The tag keeps that visible before the selection, not only after a failure.
+ */
+const engineBadge: ModelEntry['badge'] = Object.freeze({
+  text: Object.freeze({ en: 'ACP engine', zh: 'ACP 引擎' }),
+  tone: 'info' as const,
+});
+
+/**
+ * Stable failure codes for a model selection this Host refuses.
+ *
+ * A model switch is the single place where an ordinary Session and an engine
+ * Session meet: an ACP model cannot be executed by the Session that asked for
+ * it, so the selection either opens a replacement Session the caller adopts or
+ * it fails. A failure that carries no code reaches the caller as text only, and
+ * every channel that maps codes (the browser picker, the IM channel) degrades
+ * it to a generic "模型切换失败，请稍后重试。" with nothing to act on.
+ *
+ * The codes travel as a structurally marked Remote failure (see
+ * `@deepseek-ai/dsh-typert-protocol`'s `remoteErrorOf`): the Host core rethrows
+ * such a failure unchanged, so the browser renders `code: message` and a
+ * channel client can branch on the code instead of the copy.
+ */
+export const AcpSelectionCode = Object.freeze({
+  /** A turn is running, so the engine binding cannot change yet. */
+  busy: 'acp/selection-busy',
+  /** The Session cannot execute an engine model at all. */
+  requiresEngineSession: 'acp/model-requires-engine-session',
+  /** The engine does not advertise this model (visibility policy or login). */
+  modelUnavailable: 'acp/model-unavailable',
+  /** The engine CLI could not be started, bound to, or switched. */
+  engineUnavailable: 'acp/engine-unavailable',
+});
+/** One declared selection failure code. */
+export type AcpSelectionFailureCode = typeof AcpSelectionCode[keyof typeof AcpSelectionCode];
+
+/**
+ * Build one selection failure the Host core and every client keep verbatim.
+ *
+ * The message is user-facing on its own: the IM channel renders an unmapped
+ * code with its own copy, so the actionable sentence must survive in the text
+ * too. Details stay JSON-safe because they cross the wire unchanged.
+ * @param code - stable code from {@link AcpSelectionCode}.
+ * @param message - actionable copy for a person reading the failure.
+ * @param details - route and stage the client may log or map.
+ * @returns the marked error, ready to throw.
+ */
+function acpSelectionFailure(code: AcpSelectionFailureCode, message: string, details: Readonly<Record<string, unknown>>): Error {
+  const error = new Error(message);
+  // Structural marker, never instanceof: a Host-side plugin and the core may
+  // run different copies of the protocol package.
+  Object.assign(error, { name: 'RemoteError', isDSHRemoteError: true, code, details });
+  return error;
+}
+
+/** Whether a caught failure already carries a declared selection code. */
+export function isAcpSelectionFailure(error: unknown): boolean {
+  const failure = error as { isDSHRemoteError?: unknown; code?: unknown } | null | undefined;
+  return failure?.isDSHRemoteError === true && typeof failure.code === 'string';
+}
 
 /** Inline visibility entries: only `models`/`allow`/`deny` make an engine count. */
 function inlineModelPolicy(config: AcpConfig | undefined): Record<string, { models: { allow?: string[]; deny?: string[] } }> {
@@ -686,7 +756,17 @@ export class MainChatAcp extends Service {
         if (probe.initialize !== undefined) this.engineCapabilities.set(engine, probe.initialize);
         const tiers = effortIds(probe.configOptions ?? []);
         if (tiers.length > 0) this.efforts.set(engine, tiers);
-        const models = (probe.models.availableModels ?? []).map((m) => ({ id: m.modelId, name: m.name ?? m.modelId, description: labels[engine] + ' 订阅；切换引擎时新建会话，仅保留可见历史，新引擎不继承上下文' }));
+        // Every advertised model is engine-bound: selecting it opens an ACP
+        // Session instead of running it in the Session that asked. Say so on the
+        // row (the IM channel renders `description` under each model) and tag it
+        // (the browser selector renders `badge`), because these rows share one
+        // catalog with native models and a mis-selection used to fail opaquely.
+        const models = (probe.models.availableModels ?? []).map((m) => ({
+          id: m.modelId,
+          name: m.name ?? m.modelId,
+          description: labels[engine] + ' 订阅；切换引擎时新建会话，仅保留可见历史，新引擎不继承上下文',
+          badge: engineBadge,
+        }));
         if (!models.length) throw new Error('此订阅暂无可用模型，请检查登录与订阅状态');
         groups.push({ id: 'acp:' + engine, name: labels[engine], models });
       } catch (error) { await this.recordFailure('catalog:' + engine, error); failures.push({ id: 'acp:' + engine, name: labels[engine], message: subscriptionFailure(error) }); }
@@ -1114,14 +1194,22 @@ export class MainChatAcp extends Service {
     catch (error) { await this.recordFailure('apply-effort', error); return undefined; }
   }
   async selectModel(agent: HostAgent, request: { provider: string; model: string; reasoningEffort?: string }): Promise<{ selected?: Record<string, unknown>; sessionId?: string }> {
-    if (agent.status !== 'idle') throw new Error('请先停止当前回合再切换模型');
+    if (agent.status !== 'idle') {
+      throw acpSelectionFailure(AcpSelectionCode.busy,
+        '当前对话正在回答上一个问题：等这一回合结束，或先停止，再切换模型。',
+        { provider: request.provider, model: request.model, sessionId: agent.id });
+    }
     const engine = engineFor(request.provider);
     if (!engine) {
       // Native target: the durable binding cannot change inside one Session, so a
       // fresh native Session receives a handoff digest and the client switches to
       // it silently. A native Session selecting a native model keeps using the
       // core path.
-      if (this.host.agents.executionOf(agent.session) !== 'acp') throw new Error('切换到其他订阅请新建对话；当前对话及上下文仍保留');
+      if (this.host.agents.executionOf(agent.session) !== 'acp') {
+        throw acpSelectionFailure(AcpSelectionCode.requiresEngineSession,
+          `「${request.provider}/${request.model}」不是 ACP 引擎模型，这个对话也没有绑定引擎：请直接选择本机的模型；要改用订阅引擎，请选择引擎模型（会新建 ACP 会话）。`,
+          { provider: request.provider, model: request.model, sessionId: agent.id });
+      }
       return this.continueOnNative(agent, request);
     }
     let binding = this.bindings.get(agent.id);
@@ -1156,7 +1244,15 @@ export class MainChatAcp extends Service {
           const selected: ModelSelection = { execution: 'acp', provider: request.provider, model: confirmed.modelId, displayName: confirmed.displayName, ...(effort === undefined ? {} : { reasoningEffort: effort }) };
           agent.session.append('execution/model-confirmed', selected);
           return { selected: selected as unknown as Record<string, unknown> };
-        } catch (error) { await this.recordFailure('select:' + engine + ':' + stage, error); throw new Error(subscriptionFailure(error)); }
+        } catch (error) {
+          await this.recordFailure('select:' + engine + ':' + stage, error);
+          // A declared selection failure is already actionable; rethrowing it
+          // unchanged keeps its code instead of flattening it to engine text.
+          if (isAcpSelectionFailure(error)) throw error;
+          throw acpSelectionFailure(AcpSelectionCode.engineUnavailable,
+            `「${labels[engine]}」未能切换到「${this.modelDisplayName(engine, request.model)}」：${subscriptionFailure(error)}当前对话仍使用原来的模型，可以稍后重试。`,
+            { engine, provider: request.provider, model: request.model, stage });
+        }
       });
     }
     // A new full Agent owns the chosen engine. Create the Host Session immediately
@@ -1164,14 +1260,26 @@ export class MainChatAcp extends Service {
     // background so the frontend model switch never blocks for seconds.
     const sessionId = 'session-' + randomUUID();
     const cwd = agent.session.header.cwd;
-    if (!cwd) throw new Error('会话缺少工作目录');
-    const inherited = this.inheritedSeed(agent);
     const displayName = this.modelDisplayName(engine, request.model);
+    if (!cwd) {
+      // An engine model runs in an engine Session, and an engine Session needs a
+      // working directory. A caller that cannot adopt a replacement Session (an
+      // IM channel bound to one Session) must learn that this model cannot be
+      // served here instead of reading a generic switch failure.
+      throw acpSelectionFailure(AcpSelectionCode.requiresEngineSession,
+        `「${labels[engine]}/${displayName}」由 ACP 引擎执行，选中它会新建一个引擎会话；这个对话没有工作目录，无法为它建立引擎会话。请换一个有工作目录的对话，或改选本机模型。`,
+        { engine, provider: request.provider, model: request.model, sessionId: agent.id });
+    }
+    const inherited = this.inheritedSeed(agent);
     let created: CreatedAgent | undefined;
     let newPreparedId: string | undefined;
     let stage = 'create-engine-session';
     try {
-      if (!allowedModel(engine, request.model, displayName)) throw new Error('Model was not advertised by this engine');
+      if (!allowedModel(engine, request.model, displayName)) {
+        throw acpSelectionFailure(AcpSelectionCode.modelUnavailable,
+          `「${labels[engine]}」当前没有公布模型「${displayName}」：它可能已被本机的模型可见性策略隐藏，或该订阅尚未登录。请刷新模型列表；要使用它，请先在官方 CLI 里完成登录。`,
+          { engine, provider: request.provider, model: request.model });
+      }
       binding = await this.manager.createDeferred({
         ...this.identity,
         dshSessionId: sessionId,
@@ -1240,7 +1348,14 @@ export class MainChatAcp extends Service {
       this.bindings.delete(sessionId);
       this.listeners.delete(sessionId);
       await this.recordFailure('select:' + engine + ':' + stage, error);
-      throw new Error(subscriptionFailure(error));
+      if (isAcpSelectionFailure(error)) throw error;
+      // The engine Session never became usable. First-party copy only (raw detail
+      // stays in diagnostics.jsonl), plus the stage and the fact that the source
+      // Session keeps its model, so the caller has a next step instead of an
+      // opaque "switch failed".
+      throw acpSelectionFailure(AcpSelectionCode.engineUnavailable,
+        `无法用「${labels[engine]}」为这个对话建立引擎会话（${stage}）：${subscriptionFailure(error)}当前对话保持原模型，请检查该设备对应 CLI 的登录与运行状态后重试。`,
+        { engine, provider: request.provider, model: request.model, stage, cause: causeExcerpt(diagnosticMessage(error)) });
     }
   }
 }
