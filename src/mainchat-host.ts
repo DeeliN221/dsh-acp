@@ -1199,7 +1199,7 @@ export class MainChatAcp extends Service {
     try { await this.manager.setEffort({ ...this.identity, id }, effort); return effort; }
     catch (error) { await this.recordFailure('apply-effort', error); return undefined; }
   }
-  async selectModel(agent: HostAgent, request: { provider: string; model: string; reasoningEffort?: string }): Promise<{ selected?: Record<string, unknown>; sessionId?: string }> {
+  async selectModel(agent: HostAgent, request: { provider: string; model: string; reasoningEffort?: string; defer?: boolean }): Promise<{ selected?: Record<string, unknown>; sessionId?: string }> {
     if (agent.status !== 'idle') {
       throw acpSelectionFailure(AcpSelectionCode.busy,
         '当前对话正在回答上一个问题：等这一回合结束，或先停止，再切换模型。',
@@ -1216,7 +1216,7 @@ export class MainChatAcp extends Service {
           `「${request.provider}/${request.model}」不是 ACP 引擎模型，这个对话也没有绑定引擎：请直接选择本机的模型；要改用订阅引擎，请选择引擎模型（会新建 ACP 会话）。`,
           { provider: request.provider, model: request.model, sessionId: agent.id });
       }
-      return this.handoffSupported()
+      return this.deferSelection(request)
         ? this.recordSelection(agent, request.provider, request.model, request.reasoningEffort)
         : this.continueOnNative(agent, request);
     }
@@ -1266,7 +1266,7 @@ export class MainChatAcp extends Service {
     // A new full Agent owns the chosen engine. A Host that hands deferred engine
     // work over on the next prompt records the choice here; otherwise the engine
     // Session is created eagerly, exactly as older Hosts expect.
-    if (this.handoffSupported()) {
+    if (this.deferSelection(request)) {
       return this.recordSelection(agent, request.provider, request.model, request.reasoningEffort);
     }
     const created = await this.createEngineSession(agent, engine, request);
@@ -1389,6 +1389,16 @@ export class MainChatAcp extends Service {
         { engine, provider: request.provider, model: request.model, stage, cause: causeExcerpt(diagnosticMessage(error)) });
     }
   }
+  /**
+   * Whether this selection may wait for a prompt: only a caller that can follow
+   * a Session change asks for it, and only a Host with the handoff capability
+   * can materialize it later.
+   * @param request - selection as the caller sent it.
+   */
+  private deferSelection(request: { readonly defer?: boolean }): boolean {
+    return request.defer === true && this.handoffSupported();
+  }
+
   /**
    * Whether this Host materializes a recorded engine choice on the next prompt.
    * A Host without it can only run an engine Session that was opened eagerly.

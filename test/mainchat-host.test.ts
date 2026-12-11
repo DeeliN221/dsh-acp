@@ -291,7 +291,7 @@ test('a switch source the archive set no longer holds keeps the continuation', a
 
 test('a deferred engine choice opens no Session before the first prompt', async t => {
   const h = await setup(t, { handoff: true }); await h.host.catalog();
-  const received = await h.host.selectModel(h.native as HostAgentDouble, { provider: 'acp:copilot', model: 'claude-live' });
+  const received = await h.host.selectModel(h.native as HostAgentDouble, { provider: 'acp:copilot', model: 'claude-live', defer: true });
   assert.equal(received.sessionId, undefined);
   assert.deepEqual(h.createdInputs, [], 'selection opens no engine Session');
   assert.equal(h.nativeEvents.at(-1)?.type, 'model/selection', 'the choice is recorded durably');
@@ -303,14 +303,22 @@ test('a deferred engine choice opens no Session before the first prompt', async 
   assert.ok(h.archiveState.includes(h.native.id), 'the empty source is discarded');
 });
 
+test('a caller that cannot follow a Session change still opens the engine Session', async t => {
+  const h = await setup(t, { handoff: true }); await h.host.catalog();
+  const { sessionId } = await h.host.selectModel(h.native as HostAgentDouble, { provider: 'acp:copilot', model: 'claude-live' });
+  assert.ok(sessionId, 'the selection returns the replacement Session');
+  assert.equal(h.createdInputs.length, 1, 'the engine Session exists immediately');
+  assert.equal(await h.host.handoffPrompt(h.agents.get(sessionId).agent, { content: [{ type: 'text', text: 'hi' }] }), undefined);
+});
+
 test('a deferred native choice hands the prompt back to the source', async t => {
   const h = await setup(t, { handoff: true }); await h.host.catalog();
-  await h.host.selectModel(h.native as HostAgentDouble, { provider: 'acp:copilot', model: 'claude-live' });
+  await h.host.selectModel(h.native as HostAgentDouble, { provider: 'acp:copilot', model: 'claude-live', defer: true });
   const engine = await h.host.handoffPrompt(h.native as HostAgentDouble, { content: [{ type: 'text', text: 'hi' }] });
   assert.ok(engine);
   const agent = h.agents.get(engine.sessionId).agent;
   // Nothing was sent in the engine Session, so switching back hands the prompt to the source.
-  await h.host.selectModel(agent, nativeModel);
+  await h.host.selectModel(agent, { ...nativeModel, defer: true });
   assert.deepEqual(h.nativeCreates, [], 'recording the native choice opens no Session');
   const returned = await h.host.handoffPrompt(agent, { content: [{ type: 'text', text: 'back' }] });
   assert.equal(returned?.sessionId, h.native.id);
@@ -321,7 +329,7 @@ test('a deferred native choice hands the prompt back to the source', async t => 
 
 test('a deferred switch refuses attachments the engine Session cannot carry', async t => {
   const h = await setup(t, { handoff: true }); await h.host.catalog();
-  await h.host.selectModel(h.native as HostAgentDouble, { provider: 'acp:copilot', model: 'claude-live' });
+  await h.host.selectModel(h.native as HostAgentDouble, { provider: 'acp:copilot', model: 'claude-live', defer: true });
   await assert.rejects(
     h.host.handoffPrompt(h.native as HostAgentDouble, { content: [{ type: 'image' }] }),
     (error: { code?: string; isDSHRemoteError?: boolean }) => error?.isDSHRemoteError === true && error.code === 'acp/switch-attachment',
