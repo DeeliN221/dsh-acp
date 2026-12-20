@@ -2,7 +2,7 @@
   "name": "dsh-acp",
   "version": "0.4.9",
   "type": "module",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "main": "./dist/mainchat-host.js",
   "exports": {
     ".": "./dist/mainchat-host.js",
