@@ -187,6 +187,7 @@ export class DaemonManagerClient {
   warm(input: Parameters<UnifiedManager['warm']>[0]): Promise<SessionView> { return this.rpc('warm', input); }
   isLive(input: Parameters<UnifiedManager['isLive']>[0]): Promise<boolean> { return this.rpc('isLive', input); }
   setDeferredModel(input: Parameters<UnifiedManager['setDeferredModel']>[0]): Promise<SessionView> { return this.rpc('setDeferredModel', input); }
+  setMcpServers(input: Parameters<UnifiedManager['setMcpServers']>[0]): ReturnType<UnifiedManager['setMcpServers']> { return this.rpc('setMcpServers', input); }
   suspendSession(input: Parameters<UnifiedManager['suspendSession']>[0], reason?: string): Promise<{ ok: boolean; closed: boolean }> {
     return this.rpc('suspendSession', { input, ...(reason === undefined ? {} : { reason }) });
   }

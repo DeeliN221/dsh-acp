@@ -5,7 +5,7 @@ import type { ConfigOption, ModelState } from './engines.ts';
 import { mkdir, readFile, appendFile, realpath } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import type { ContentBlock, InitializeResponse, SendRequestOptions } from '@agentclientprotocol/sdk';
+import type { ContentBlock, InitializeResponse, NewSessionRequest, SendRequestOptions } from '@agentclientprotocol/sdk';
 
 /**
  * Host-supplied identity, unvalidated on arrival: `identity()` is the only gate
@@ -125,6 +125,11 @@ interface SessionListRef extends IdentityInput {
   id?: undefined | null;
 }
 
+/** One session-scoped MCP descriptor replacement after identity and binding checks. */
+interface SetMcpServersInput extends SessionRef {
+  mcpServers: NewSessionRequest['mcpServers'];
+}
+
 /** One prompt payload: `text` and `image` blocks are what ACP carries. */
 type PromptContent = string | ContentBlock[];
 
@@ -134,6 +139,8 @@ interface CreateInput extends IdentityInput {
   cwd: string;
   dshSessionId: string;
   pinned?: boolean;
+  /** Session-only ACP MCP descriptors; credentials stay in memory. */
+  mcpServers?: NewSessionRequest['mcpServers'];
 }
 
 /** Deferred creation: records the durable binding without spawning a CLI yet. */
@@ -471,7 +478,7 @@ export class UnifiedManager {
   async create(input: CreateInput): Promise<SessionView> {
     await this.ready;
     if (this.disposed) throw new Error('Manager stopped');
-    const who = identity(input); const { engine, dshSessionId, cwd, pinned } = input;
+    const who = identity(input); const { engine, dshSessionId, cwd, pinned, mcpServers } = input;
     engineDefinition(engine);
     if (typeof dshSessionId !== 'string' || !dshSessionId.trim() || typeof cwd !== 'string' || !cwd.startsWith('/')) throw new Error('Host must supply dshSessionId and validated absolute cwd');
     const activeKey = JSON.stringify([identityKey(who), dshSessionId]);
@@ -483,7 +490,7 @@ export class UnifiedManager {
       const binding: Binding = { id, dshSessionId, ...who, engine, cwd: canonicalCwd, modelId: null, displayName: null };
       this.bindings.set(id, binding); this.persist(binding);
       try {
-        await manager.create({ id, cwd: canonicalCwd, metadata: binding, pinned });
+        await manager.create({ id, cwd: canonicalCwd, metadata: binding, pinned, mcpServers });
       } catch (error) {
         if (authenticationError(error)) { const s = manager.sessions.get(id); if (s) s.loginRequired = true; (error as { code?: string }).code = 'LOGIN_REQUIRED'; }
         throw error;
@@ -499,7 +506,7 @@ export class UnifiedManager {
   async createDeferred(input: CreateDeferredInput): Promise<SessionView> {
     await this.ready;
     if (this.disposed) throw new Error('Manager stopped');
-    const who = identity(input); const { engine, dshSessionId, cwd, modelId, displayName, initialize, pinned } = input;
+    const who = identity(input); const { engine, dshSessionId, cwd, modelId, displayName, initialize, pinned, mcpServers } = input;
     engineDefinition(engine);
     if (typeof dshSessionId !== 'string' || !dshSessionId.trim() || typeof cwd !== 'string' || !cwd.startsWith('/')) throw new Error('Host must supply dshSessionId and validated absolute cwd');
     if (typeof modelId !== 'string' || !modelId.trim() || !allowedModel(engine, modelId, displayName ?? '')) throw new Error('Model was not advertised by this engine');
@@ -511,10 +518,20 @@ export class UnifiedManager {
       const id = randomUUID(); const canonicalCwd = await realpath(cwd);
       const binding: Binding = { id, dshSessionId, ...who, engine, cwd: canonicalCwd, modelId, displayName: displayName ?? modelId };
       this.bindings.set(id, binding); this.persist(binding);
-      await manager.createDeferred({ id, cwd: canonicalCwd, metadata: binding, modelId, initialize: initialize as InitializeResponse | undefined, pinned });
+      await manager.createDeferred({ id, cwd: canonicalCwd, metadata: binding, modelId, initialize: initialize as InitializeResponse | undefined, pinned, mcpServers });
       await this.writes;
       return this.snapshot({ ...who, id });
     } finally { this.creating.delete(activeKey); }
+  }
+  /**
+   * Replace the session's short-lived MCP descriptors after the Host recreates its bridge.
+   *
+   * @param input - identity, bound session, and new descriptors.
+   * @returns whether the old idle ACP process was suspended.
+   */
+  async setMcpServers(input: SetMcpServersInput): Promise<{ readonly restarted: boolean }> {
+    const { b, manager } = await this.bound(input);
+    return manager.setMcpServers(b.id, input.mcpServers);
   }
   /** Ensure a deferred or suspended session's CLI process is started and aligned in background. */
   async warm(input: SessionRef & { modelId?: string; reasoningEffort?: string }): Promise<SessionView> {

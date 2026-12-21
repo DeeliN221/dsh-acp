@@ -27,7 +27,18 @@ interface FixtureAgent{id:string;status:string;session:FixtureSession}
 interface NativeModelRequest { provider: string; model: string; reasoningEffort?: string }
 interface NativeCreateRequest { sessionId?: string; workspaceId?: string; cwd?: string }
 const nativeModel = { provider: 'native-official', model: 'deepseek-v4-pro' };
-async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=false,refuseXhigh=false,discoveryIdleMs=undefined,catalogTtlMs=undefined,closeDiscoveryAfterRead=undefined,evictIdle=undefined,blankSessionIdleMs=undefined,sessionIdleMs=undefined,publishFlushMs=0,hostPluginRecords=true,handoff=false}={}){
+async function nativeMcpCall(bridge: { url: string; authorization: string }, id: number, method: string, params: Record<string, unknown>, sessionId?: string) {
+ const response = await fetch(bridge.url, { method: 'POST', headers: { accept: 'application/json, text/event-stream', authorization: bridge['authorization'],
+   'content-type': 'application/json', ...(sessionId === undefined ? {} : { 'mcp-session-id': sessionId }) },
+   body: JSON.stringify({ jsonrpc: '2.0', id, method, params }) });
+ const text = await response.text();
+ const payload = response.headers.get('content-type')?.includes('text/event-stream')
+   ? text.split('\n').find(line => line.startsWith('data: '))?.slice(6)
+   : text;
+ return { status: response.status, sessionId: response.headers.get('mcp-session-id') ?? undefined,
+   body: payload ? JSON.parse(payload) as { result?: { isError?: boolean; tools?: Array<{ name: string }>; structuredContent?: { text?: string }; content?: Array<{ text?: string }> } } : undefined };
+}
+async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=false,refuseXhigh=false,discoveryIdleMs=undefined,catalogTtlMs=undefined,closeDiscoveryAfterRead=undefined,evictIdle=undefined,blankSessionIdleMs=undefined,sessionIdleMs=undefined,publishFlushMs=0,hostPluginRecords=true,handoff=false,httpMcp=false,subagents=undefined}={}){
  const root=await mkdtemp(join(tmpdir(),'acp-host-lifecycle-')),home=join(root,'home'),cwd=join(root,'cwd');await mkdir(home);await mkdir(cwd);
  const callbacks=new Map(),effects=[],agents=new Map(),createdInputs=[],archivedIds=[],archiveState=[];let provider,refreshes=0,sourceBlank=true;
  const workspace={id:'workspace-1',sessionIds:['native'],async attachSession(id){if(attachFails)throw Error('attach failed');this.sessionIds.push(id);}};
@@ -80,7 +91,7 @@ async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=fals
    const at = archiveState.indexOf(id);
    if (at >= 0) archiveState.splice(at, 1);
  };
- const ctx={get(name){return name==='sessionController'?controller:undefined;},logger:{error(){}},effect(fn){effects.push(fn());},on(name,fn){callbacks.set(name,fn);return()=>callbacks.delete(name);},emit(name){if(name==='external-agents/catalog-updated'){refreshes++;if(refreshes<5)queueMicrotask(()=>host.catalog());}},
+ const ctx={get(name){return name==='sessionController'?controller:name==='subagents'?subagents:undefined;},logger:{error(){}},effect(fn){effects.push(fn());},on(name,fn){callbacks.set(name,fn);return()=>callbacks.delete(name);},emit(name){if(name==='external-agents/catalog-updated'){refreshes++;if(refreshes<5)queueMicrotask(()=>host.catalog());}},
  sessionProjections:{async register(){return {stateOf:()=>({approval:null,sandbox:null})};},snapshot(session,keys){
    if(!Array.isArray(keys)||!keys.includes('modelSelection'))return {values:{}};
    let lastUsed=null,pending=null;
@@ -103,15 +114,92 @@ async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=fals
   agents.set(input.sessionId,handle);await input.setup?.(ctx,driver);return handle;
  }}} as unknown as HostContext;
  const fixture=resolve('test/unified-mock-agent.ts');
- const engine=agy=>({home,executable:missing?join(root,'missing'):process.execPath,args:[fixture,...(agy?['--agy']:[]),...(auth?['--unauthenticated']:[]),...(noEffort?['--no-effort']:[]),...(refuseXhigh?['--refuse-xhigh']:[])]});
+ const engine=agy=>({home,executable:missing?join(root,'missing'):process.execPath,args:[fixture,...(agy?['--agy']:[]),...(auth?['--unauthenticated']:[]),...(noEffort?['--no-effort']:[]),...(refuseXhigh?['--refuse-xhigh']:[]),...(httpMcp?['--http-mcp']:[])]});
  const host=new MainChatAcp(ctx,{ownerIdentity:{userId:'alice',device:'work'},homeForIdentity:()=>home,workspaceRoot:join(root,'work'),stateDir:join(root,'state'),publishFlushMs,...(discoveryIdleMs===undefined?{}:{discoveryIdleMs}),...(catalogTtlMs===undefined?{}:{catalogTtlMs}),...(closeDiscoveryAfterRead===undefined?{}:{closeDiscoveryAfterRead}),...(evictIdle===undefined?{}:{evictIdle}),...(blankSessionIdleMs===undefined?{}:{blankSessionIdleMs}),...(sessionIdleMs===undefined?{}:{sessionIdleMs}),engines:{agy:engine(true),copilot:engine(false)}});
  await host[Service.init]();
- t.after(async()=>{for(const dispose of effects.reverse())await dispose?.();await host.manager.close();});
+ let ownerDisposal: Promise<void> | undefined;
+  const disposeOwner=()=>ownerDisposal??=(async()=>{for(const dispose of effects.reverse())await dispose?.();await host.manager.close();})();
+  t.after(disposeOwner);
  const nativeEvents:FixtureEvent[]=[];
  const native:FixtureAgent={id:'native',status:'idle',session:{header:{cwd},events:nativeEvents,append(type,data){nativeEvents.push({type,data});},snapshotEvents(){return nativeEvents;}}};
  nativeSessions.add(native.session);
- return {host,ctx,agents,native,nativeEvents,cwd,workspace,controller,llm,createdInputs,nativeCreates,nativeSelections,archivedIds,archiveState,unarchive,callbacks,archive,setSourceBlank:(value:boolean)=>{sourceBlank=value},get refreshes(){return refreshes},select:()=>host.selectModel(native as HostAgentDouble,{provider:'acp:copilot',model:'claude-live'})};
+ return {host,ctx,agents,native,nativeEvents,cwd,workspace,controller,llm,createdInputs,nativeCreates,nativeSelections,archivedIds,archiveState,unarchive,callbacks,archive,disposeOwner,setSourceBlank:(value:boolean)=>{sourceBlank=value},get refreshes(){return refreshes},select:()=>host.selectModel(native as HostAgentDouble,{provider:'acp:copilot',model:'claude-live'})};
 }
+test('Host MCP bridge exposes routes and returns successful, failed, and truncated activations',async t=>{
+  const activationRequests=[],routeRequests=[],registeredProviders=[];let disposedActivations=0;
+  const subagents={
+    registerProvider(provider){registeredProviders.push(provider.name);return()=>{};},
+    async listAuthorizedModels(name,request){routeRequests.push({name,provider:request.provider,model:request.model});return 'native-provider/model-a';},
+    async startAuthorizedActivation(name,request){
+      activationRequests.push({name,request});const task=request.prompt[0]?.text??'';
+      return {childId:'native-child',name:'subagent',result:Promise.resolve({output:[{type:'text',text:task==='long'?'x'.repeat(40_000):'native result'}],stopReason:task==='incomplete'?'aborted':'completed'}),dispose:async()=>{disposedActivations++;}};
+    },
+  };
+  const h=await setup(t,{httpMcp:true,subagents});await h.host.catalog();
+  const {sessionId}=await h.select();await h.host.warmups.get(sessionId);
+  const binding=h.host.bindings.get(sessionId),bridge=h.host.nativeBridges.get(sessionId);assert(binding&&bridge);
+  const engineManager=await h.host.manager.managerFor(h.host.identity,'copilot');
+  assert.equal(engineManager.sessions.get(binding.id)?.mcpServers?.[0]?.name,'dsh-native-subagents');
+  const initialized=await nativeMcpCall(bridge,0,'initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'host-test',version:'1'}});
+  assert.equal(initialized.status,200);assert(initialized.sessionId);
+  const listed=await nativeMcpCall(bridge,1,'tools/list',{},initialized.sessionId);
+  assert.deepEqual(listed.body?.result?.tools?.map(tool=>tool.name),['list_native_routes','start_subagent']);
+  const routes=await nativeMcpCall(bridge,2,'tools/call',{name:'list_native_routes',arguments:{provider:'native-provider'}},initialized.sessionId);
+  assert.equal(routes.body?.result?.structuredContent?.text,'native-provider/model-a');
+  assert.deepEqual(routeRequests,[{name:'subagent',provider:'native-provider',model:undefined}]);
+  const complete=await nativeMcpCall(bridge,3,'tools/call',{name:'start_subagent',arguments:{provider:'native-provider',model:'model-a',task:'finish'}},initialized.sessionId);
+  assert.equal(complete.body?.result?.structuredContent?.text,'native result');
+  assert.equal(activationRequests[0].request.provider,'spawn');
+  assert.deepEqual(activationRequests[0].request.model,{provider:'native-provider',model:'model-a'});
+  assert.equal(activationRequests[0].request.parent,h.agents.get(sessionId).agent);
+  const incomplete=await nativeMcpCall(bridge,4,'tools/call',{name:'start_subagent',arguments:{provider:'native-provider',model:'model-a',task:'incomplete'}},initialized.sessionId);
+  assert.equal(incomplete.body?.result?.isError,true);
+  assert.match(incomplete.body?.result?.content?.[0]?.text??'',/Native subagent activation failed/);
+  const long=await nativeMcpCall(bridge,5,'tools/call',{name:'start_subagent',arguments:{provider:'native-provider',model:'model-a',task:'long'}},initialized.sessionId);
+  const longText=long.body?.result?.structuredContent?.text??'';
+  assert.equal(longText.length,32_000);assert(longText.endsWith('[结果已截断：超过 32,000 字符]'));
+  assert.equal(disposedActivations,3);
+  const previous=bridge;h.host.nativeBridges.delete(sessionId);await previous.dispose();
+  const replacements=[];const originalSetMcpServers=engineManager.setMcpServers.bind(engineManager);
+  engineManager.setMcpServers=(id,servers)=>{const result=originalSetMcpServers(id,servers);replacements.push(result.restarted);return result;};
+  const agent=h.agents.get(sessionId).agent;
+  agent.followup({id:'prompt-1',role:'user',content:[{type:'text',text:'first prompt'}],source:{kind:'user'}});await agent.whenIdle();
+  agent.followup({id:'prompt-2',role:'user',content:[{type:'text',text:'second prompt'}],source:{kind:'user'}});await agent.whenIdle();
+  assert.deepEqual(replacements,[true,false]);
+  assert.deepEqual(registeredProviders,['acp:agy','acp:copilot']);
+});
+test('engines without HTTP MCP capability receive no native bridge',async t=>{
+  const subagents={registerProvider(){return()=>{};},async listAuthorizedModels(){return 'native-provider/model-a';},async startAuthorizedActivation(){throw new Error('must not start without HTTP MCP');}};
+  const h=await setup(t,{subagents});await h.host.catalog();const {sessionId}=await h.select();await h.host.warmups.get(sessionId);
+  const binding=h.host.bindings.get(sessionId),manager=await h.host.manager.managerFor(h.host.identity,'copilot');assert(binding);
+  assert.equal(h.host.nativeBridges.size,0);assert.deepEqual(manager.sessions.get(binding.id)?.mcpServers??[],[]);
+});
+test('older subagents services skip the worker and MCP features while ordinary ACP prompts continue',async t=>{
+  let registrations=0;const oldSubagents={registerProvider(){registrations++;return()=>{};}};
+  const h=await setup(t,{httpMcp:true,subagents:oldSubagents});await h.host.catalog();
+  const {sessionId}=await h.select();await h.host.warmups.get(sessionId);
+  const binding=h.host.bindings.get(sessionId),manager=await h.host.manager.managerFor(h.host.identity,'copilot');assert(binding);
+  assert.equal(registrations,0);assert.equal(h.host.nativeBridges.size,0);
+  assert.deepEqual(manager.sessions.get(binding.id)?.mcpServers??[],[]);
+  const agent=h.agents.get(sessionId).agent;
+  agent.followup({id:'legacy-prompt',role:'user',content:[{type:'text',text:'legacy host still works'}],source:{kind:'user'}});await agent.whenIdle();
+  assert.equal(h.agents.get(sessionId).events.at(-1)?.data?.reason?.kind,'completed');
+});
+test('Host disposal waits for active MCP activation cleanup',async t=>{
+  const started=Promise.withResolvers<void>(),disposing=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();let activationDisposed=0,ownerSettled=false;
+  const subagents={
+    registerProvider(){return()=>{};},async listAuthorizedModels(){return 'native-provider/model-a';},
+    async startAuthorizedActivation(){started.resolve();return {childId:'native-child',name:'subagent',result:new Promise((_,reject)=>{release.promise.then(()=>reject(new Error('cancelled')));}),dispose:async()=>{activationDisposed++;disposing.resolve();await release.promise;}};},
+  };
+  const h=await setup(t,{httpMcp:true,subagents});await h.host.catalog();const {sessionId}=await h.select();await h.host.warmups.get(sessionId);
+  const bridge=h.host.nativeBridges.get(sessionId);assert(bridge);
+  const initialized=await nativeMcpCall(bridge,0,'initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'host-test',version:'1'}});assert(initialized.sessionId);
+  const call=Promise.allSettled([nativeMcpCall(bridge,1,'tools/call',{name:'start_subagent',arguments:{provider:'native-provider',model:'model-a',task:'wait for unload'}},initialized.sessionId)]);
+  await started.promise;
+  const disposal=h.disposeOwner().finally(()=>{ownerSettled=true;});await disposing.promise;assert.equal(ownerSettled,false);
+  release.resolve();await disposal;const [callResult]=await call;
+  assert.equal(callResult.status,'rejected');assert.equal(ownerSettled,true);assert.equal(activationDisposed,1);
+});
 test('archive and owner dispose release exact CLI slots while discovery retains its budget',async t=>{
  const h=await setup(t);await h.host.catalog();const probe=h.host.probes.get('copilot');assert(probe);
  const ids=[];

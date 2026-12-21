@@ -10,7 +10,7 @@
 
 ## 安装与配置
 
-要求：Node ≥24，以及包含外部 Agent driver 契约的维护核心（peer 范围 `>=0.2.3 <0.3.0`）。通过 DSH bundle 安装并在 profile 中启用；Host 入口 id 与浏览器注册 id 均为 `dsh-acp`，由它提供 `externalAgents` 服务。
+要求 Node ≥24 和包含外部 Agent driver 契约的维护核心。通过 DSH bundle 安装并在 profile 中启用。Host 入口 id 与浏览器注册 id 均为 `dsh-acp`，由它提供 `externalAgents` 服务。
 
 必填配置（均为绝对路径）：
 
@@ -64,18 +64,32 @@ policyFile: /mnt/shared/dsh/model-policy.json   # 可选，优先于上面的列
 
 由此得到的三条保证：失败时**源会话保持原模型**，绝不会被写进一条本机执行不了的引擎路由；引擎路由**不进原生模型目录**，部署默认模型与新建普通会话都不受影响；目录里的引擎模型行带 `ACP 引擎` 标签和描述，网页选择器与 IM `/models` 都会显示，选之前就能区分。
 
-## 版本门槛与豁免
+## 双向派发子任务
 
-peer 范围是 `>=0.2.3 <0.3.0`。若部署核心是预发布版（例如 `0.2.3-alpha.3`），semver 上低于 `0.2.3`，Host 启动时会禁用该插件行并打印 `disabling profile plugin row "dsh-acp"`。此时在 profile 的 `compatibility.json` 登记精确豁免（或用插件管理器登记同一对 `插件@版本 / 核心版本`）：
+两端都需要配套的 Host 和已登录的本机 CLI。以下配置属于 Host，单独启用 `dsh-acp` 不会授权派发。
 
-```json
-{ "dsh-acp@0.4.0": ["0.2.3-alpha.3"] }
-```
+1. 在 `tool-subagent` 的 `spawn` 实例上保留工具名 `subagent`，开启 `modelSelection: true` 和 `modelDiscovery: true`。同一作用域只由一个实例注册 `list_subagent_models`。
+2. 在 `subagent-model-selection-settings` 中设 `enabled: true`（默认关闭），将允许的 `{ provider, model }` 精确组合加入 `allowedModels`。向 CLI 派发用 `acp:agy` 或 `acp:copilot` 和引擎实际公布的模型 ID，反向派发用原生提供方和模型 ID。两端都受 Host 的深度和并发限制。
 
-不登记则该插件不激活；WebUI 与其它插件不受影响。
+### DSH → ACP
+
+用 `list_subagent_models` 查询可用模型，再用 `subagent` 传入 `provider`、`model`、`description` 和独立的纯文本 `prompt`。CLI 在父会话的工作目录执行一轮，不继承对话历史，也不注入反向派发工具。不支持 `subagent_fork`、子智能体预设或 `reasoning_effort`。模型不可用时派发失败，不回退到原生模型。
+
+CLI 在 DSH 原生沙箱外运行。只有父会话的审批策略为 `never` 且沙箱模式不属于 `read-only`、`workspace-write` 时，插件才自动允许 CLI 的单次权限请求。其余请求交给父会话审批，仅接受单次允许。
+
+工具先返回名称，结束后父会话收到完成通知，回复取自本轮助手文本。父会话记录外部任务及状态，没有可点击的本地子会话。已启动的任务独立运行，停止等待不会取消它。主控开放 `interrupt_agent` 时可按名称终止。外部任务不支持通过 `send_message` 追加指令或恢复，重试需重新派发。
+
+### ACP → DSH
+
+CLI 需支持 ACP 会话传入的 HTTP MCP 服务和授权请求头。插件为每个 ACP 主会话在 `127.0.0.1` 开设独立的 `dsh-native-subagents` 服务。只有能使用对应工具的根会话可通过 `list_native_routes` 查询原生路由，再调用 `start_subagent(provider, model, task)`。父身份由连接绑定，不能指定其他父会话、外部模型或 `fork`。
+
+原生子任务接收独立文本（最多 20,000 个 UTF-16 代码单元）。调用等待结果，直接向 CLI 返回拼接后的文本（最多 32,000 个代码单元），不另发父会话完成通知。取消 MCP 请求或关闭桥接会请求释放任务。桥接不提供追问或单独的停止工具，停止不会撤销已完成的操作。
+
+**本机数据**：任务和结果会进入相应的 CLI 或模型服务。插件只在内存中传递桥接地址和临时令牌。`stateDir` 下的绑定、显示记录和诊断可在任务结束后保留，CLI 也可能在自己的 HOME 保存历史和配置。请限制这些目录的访问权限。
 
 ## 兼容性
 
+- DSH peer 范围为 `>=0.2.3-alpha.3 <0.3.0`。向 ACP 派发需要 Host 支持 `subagents.registerProvider` 和外部模型选择。反向派发还需要 `listAuthorizedModels`、`startAuthorizedActivation` 及管理器的 `setMcpServers`。版本豁免无法补齐缺失的接口。
 - Node 24+；SDK 固定 `@agentclientprotocol/sdk@2.8.0`。
 - Host 必须传入带 `createScope(key)` 与 `agentEvents(agent)` 的 `AgentDriverInput.runtime`；driver 只用这两者，不持有自己的 scope/agent 副本。缺这些接口的旧 Host 会在创建会话时被拒，早于任何 scope 或 CLI 启动；版本号相同也不等于契约满足。
 - 新版 Host 通过 Session 自身写入 ACP 记录，独立安装解析到另一份 peer 也能持久化。旧版 Host 使用 peer 提供的写入函数，若出现 `Receiver must be an instance of class Session`，会在 `diagnostics.jsonl` 记录一次。
@@ -100,7 +114,7 @@ peer 范围是 `>=0.2.3 <0.3.0`。若部署核心是预发布版（例如 `0.2.3
 
 ## 验证
 
-- `npm test`：协议、策略与续跑/注入单测（126 例）；stdio fixture 是合成协议回归（`--load-session` 覆盖引擎侧复用路径），不代表官方模型生成。
+- `npm test`：协议、策略、续跑/注入与双向派发测试；stdio fixture 是合成协议回归（`--load-session` 覆盖引擎侧复用路径），不代表官方模型生成。
 - `npm run test:integration`：原生驱动、事件与历史一致性检查；所需核心 peer（`@deepseek-ai/dsh-*`）已列入 devDependencies，在公开 registry 上可用的宿主版本和本项目预期的 DSH API 一致时可运行。
 - 真实验收（官方 CLI 生成、截图、逐设备报告）不在仓库内，由部署方执行。
 

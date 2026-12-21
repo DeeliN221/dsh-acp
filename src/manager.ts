@@ -4,6 +4,7 @@ import { Readable, Writable } from 'node:stream';
 import { mkdir, realpath, readFile, appendFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { client, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
 // Selection helpers live with the engine policy; the modules refer to each
 // other only through functions called after both are evaluated.
@@ -14,6 +15,7 @@ import type {
   Implementation,
   InitializeResponse,
   NewSessionResponse,
+  NewSessionRequest,
   PermissionOption,
   PromptResponse,
   RequestPermissionRequest,
@@ -95,6 +97,8 @@ export interface Session {
   seq: number;
   turn: string | null;
   cwd?: string;
+  /** Session-only MCP descriptors; kept in memory and omitted from persistence and projections. */
+  mcpServers?: NewSessionRequest['mcpServers'];
   metadata?: unknown;
   /** `session/update` notifications that arrived before `session/new` answered. */
   startupUpdates?: SessionNotification[];
@@ -216,6 +220,8 @@ export interface CreateOptions {
   cwd?: string;
   metadata?: unknown;
   pinned?: boolean;
+  /** MCP descriptors for this session only; never persist or project credentials. */
+  mcpServers?: NewSessionRequest['mcpServers'];
 }
 
 /** `createDeferred()` options: registers a resumable session without spawning a CLI yet. */
@@ -489,7 +495,7 @@ export class CopilotManager {
    * Lets callers bind a DSH session immediately and warm the CLI process
    * asynchronously in the background (or lazily on the first prompt).
    */
-  async createDeferred({id = randomUUID(), cwd: requestedCwd, metadata, modelId, initialize, pinned = false}: CreateDeferredOptions = {}): Promise<SessionSnapshot> {
+  async createDeferred({id = randomUUID(), cwd: requestedCwd, metadata, modelId, initialize, pinned = false, mcpServers}: CreateDeferredOptions = {}): Promise<SessionSnapshot> {
     await this.ready; if (this.disposed) throw new Error('Manager stopped');
     if(typeof id!=='string'||!/^[-a-zA-Z0-9_]{1,160}$/.test(id))throw new Error('Invalid session identity');
     if(this.sessions.has(id))throw new Error('Session identity already exists');
@@ -503,12 +509,21 @@ export class CopilotManager {
       hasTurns: false, pinned, lastActiveAt: Date.now(),
       ...(modelId ? { models: { currentModelId: modelId } } : {}),
       ...(initialize ? { initialize } : {}),
+      ...(mcpServers === undefined ? {} : { mcpServers: structuredClone(mcpServers) }),
     };
     this.sessions.set(id, session);
     this.emit(session, 'session_created', { cwd, metadata });
     return this.snapshot(id);
   }
-  async create({id = randomUUID(), cwd: requestedCwd, metadata, pinned = false}: CreateOptions = {}): Promise<SessionSnapshot> {
+  private negotiatedServers(session: Session): NewSessionRequest['mcpServers'] {
+    const capabilities = session.initialize?.agentCapabilities?.mcpCapabilities;
+    return structuredClone((session.mcpServers ?? []).filter(server => {
+      if (!('type' in server)) return true;
+      return server.type === 'http' ? capabilities?.http === true : capabilities?.sse === true;
+    }));
+  }
+
+  async create({id = randomUUID(), cwd: requestedCwd, metadata, pinned = false, mcpServers}: CreateOptions = {}): Promise<SessionSnapshot> {
     await this.ready; if (this.disposed) throw new Error('Manager stopped');
     if(typeof id!=='string'||!/^[-a-zA-Z0-9_]{1,160}$/.test(id))throw new Error('Invalid session identity');
     if(this.sessions.has(id))throw new Error('Session identity already exists');
@@ -521,10 +536,10 @@ export class CopilotManager {
       if ((await realpath(cwd)) !== cwd) throw new Error('Workspace symlinks are forbidden');
       if(this.sessions.has(id))throw new Error('Session identity already exists');
       if (this.disposed) throw new Error('Manager stopped during session startup');
-      const session: LiveSession = {id,cwd,metadata,state:'starting',events:[],seq:0,turn:null,startupUpdates:[],hasTurns:false,pinned,lastActiveAt:Date.now()}; s = session; this.sessions.set(id,session);
+      const session: LiveSession = {id,cwd,metadata,state:'starting',events:[],seq:0,turn:null,startupUpdates:[],hasTurns:false,pinned,lastActiveAt:Date.now(),...(mcpServers === undefined ? {} : {mcpServers: structuredClone(mcpServers)})}; s = session; this.sessions.set(id,session);
       this.emit(session,'session_created',{cwd,metadata});
       await this.wire(session, cwd);
-      const result = await session.connection!.agent.request('session/new',{cwd,mcpServers:[]},this.requestOptions()) as NewSessionResult;
+      const result = await session.connection!.agent.request('session/new',{cwd,mcpServers:this.negotiatedServers(session)},this.requestOptions()) as NewSessionResult;
       if(session.dead || this.disposed) throw new Error('Session closed during session/new');
       session.freshContext = true; session.acpSessionId = result.sessionId; session.models = result.models; applyConfig(session,result.configOptions); session.state = 'idle'; this.emit(session,'session_ready',result);
       for(const notification of session.startupUpdates)if(notification.sessionId===session.acpSessionId){applyUpdate(session,notification.update);this.emit(session,'session_update',notification.update);}
@@ -532,6 +547,22 @@ export class CopilotManager {
       this.scheduleIdleReap(session);
       return this.snapshot(id);
     } catch(error) { if(s) this.fail(s,error); throw new Error(safeError(error)); } finally { this.starting--; }
+  }
+  /**
+   * Replace one session's in-memory MCP descriptors and restart its idle CLI.
+   *
+   * @param id - plugin session id.
+   * @param mcpServers - replacement descriptors for this session only.
+   * @returns whether a live CLI was suspended for the replacement.
+   */
+  setMcpServers(id: string, mcpServers: NewSessionRequest['mcpServers']): { readonly restarted: boolean } {
+    const s = this.get(id);
+    if (isDeepStrictEqual(s.mcpServers ?? [], mcpServers)) return { restarted: false };
+    if (s.state === 'starting' || s.state === 'running' || s.state === 'cancelling' || s.warming) throw new Error('MCP descriptors cannot change while the session is starting or running');
+    s.mcpServers = structuredClone(mcpServers);
+    const restarted = s.state === 'idle' && Boolean(s.process || s.connection);
+    if (restarted) this.suspendSession(id, 'mcp_descriptors_updated');
+    return { restarted };
   }
   /**
    * The pinned SDK 2.8 types only its own request options; the legacy abort
@@ -626,7 +657,7 @@ export class CopilotManager {
           try {
             // A load replays the engine's own transcript into `session/update`;
             // those notifications are the engine's memory, not new visible rows.
-            const loaded = await s.connection!.agent.request('session/load', {sessionId: previous!, cwd, mcpServers: []}, this.requestOptions(this.resumeTimeoutMs)) as NewSessionResult;
+            const loaded = await s.connection!.agent.request('session/load', {sessionId: previous!, cwd, mcpServers: this.negotiatedServers(s)}, this.requestOptions(this.resumeTimeoutMs)) as NewSessionResult;
             if (s.dead || this.disposed) throw new Error('Session closed during session/load');
             if (loaded && typeof loaded === 'object') { if (loaded.models !== undefined) s.models = loaded.models; applyConfig(s, loaded.configOptions); }
             await this.alignSelection(s, selection);
@@ -642,7 +673,7 @@ export class CopilotManager {
           }
         }
         s.replay = false;
-        const created = await s.connection!.agent.request('session/new', {cwd, mcpServers: []}, this.requestOptions(this.resumeTimeoutMs)) as NewSessionResult;
+        const created = await s.connection!.agent.request('session/new', {cwd, mcpServers: this.negotiatedServers(s)}, this.requestOptions(this.resumeTimeoutMs)) as NewSessionResult;
         if (s.dead || this.disposed) throw new Error('Session closed during session/new');
         s.freshContext = true; s.acpSessionId = created.sessionId; s.models = created.models; applyConfig(s, created.configOptions);
         for(const notification of s.startupUpdates ?? [])if(notification.sessionId===s.acpSessionId){applyUpdate(s,notification.update);this.emit(s,'session_update',notification.update);}

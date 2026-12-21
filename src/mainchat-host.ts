@@ -19,8 +19,12 @@ import { DaemonManagerClient } from './daemon-client.ts';
 import type { DaemonActiveTurn } from './daemon-protocol.ts';
 import { effortIds, setModelPolicy, parseModelPolicyFile, activeModelPolicy, allowedModel } from './engines.ts';
 import { createAcpDriverProvider } from './acp-driver.ts';
-import type { AcpDriverDependencies, AcpFileAttachmentRef } from './acp-driver.ts';
+import type { AcpBinding, AcpDriverDependencies, AcpFileAttachmentRef } from './acp-driver.ts';
 import { validatePromptContent } from './acp-driver.ts';
+import { registerAcpWorker } from './acp-worker.ts';
+import type { AcpWorkerRegistryContext } from './acp-worker.ts';
+import { createNativeBridge } from './native-bridge.ts';
+import type { NativeBridge, NativeBridgeRequest } from './native-bridge.ts';
 import { causeExcerpt, diagnosticMessage, subscriptionFailure } from './subscription-messages.ts';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
@@ -191,6 +195,33 @@ interface AttachmentStore {
   fileHostPath?(attachment: AcpFileAttachmentRef): string | undefined;
 }
 
+interface AuthorizedActivationResult {
+  output: ReadonlyArray<{ type: string; text?: string }>;
+  stopReason: string;
+}
+
+interface AuthorizedActivation {
+  result: Promise<AuthorizedActivationResult>;
+  dispose(): Promise<void>;
+}
+
+interface NativeSubagentsService {
+  startAuthorizedActivation(name: string, request: {
+    provider: string;
+    model: { provider: string; model: string };
+    parent: HostAgent;
+    prompt: Array<{ type: 'text'; text: string }>;
+    signal: AbortSignal;
+    label: string;
+  }): Promise<AuthorizedActivation>;
+  listAuthorizedModels(name: string, request: {
+    parent: HostAgent;
+    signal: AbortSignal;
+    provider?: string;
+    model?: string;
+  }): Promise<string>;
+}
+
 interface HostContext {
   agents: AgentsService;
   approval: ApprovalService;
@@ -198,7 +229,7 @@ interface HostContext {
   workspaceRegistry: WorkspaceRegistry;
   llm?: LlmService;
   logger: { error(message: string): void };
-  get(name: string): unknown;
+  get(name: string, strict?: boolean): unknown;
   effect(fn: () => unknown): unknown;
   on(event: string, cb: (...args: unknown[]) => unknown): unknown;
   emit(event: string, ...args: unknown[]): void;
@@ -411,6 +442,8 @@ export class MainChatAcp extends Service {
   /** Sessions whose handle is being released right now: their terminal events are cleanup, not failures. */
   declare releasing: Set<string>;
   declare handles: Map<string, CreatedAgent>;
+  declare nativeBridges: Map<string, NativeBridge>;
+  declare workerDisposer: (() => Promise<void>) | undefined;
   declare probes: Map<EngineName, SessionView>;
   declare catalogWork: Promise<CatalogResult> | null;
   declare catalogTtlMs: number;
@@ -427,7 +460,7 @@ export class MainChatAcp extends Service {
   declare warmups: Map<string, Promise<void>>;
   declare publishFlushMs: number;
   declare permissionState: { stateOf(session: HostSession): PermissionKnobs };
-  declare manager: UnifiedManager & Partial<Pick<DaemonManagerClient, 'persistentDaemon' | 'activeTurns' | 'replayTurn' | 'ackTurn' | 'reloadPolicy'>>;
+  declare manager: UnifiedManager & Partial<Pick<DaemonManagerClient, 'persistentDaemon' | 'activeTurns' | 'replayTurn' | 'ackTurn' | 'reloadPolicy' | 'setMcpServers'>>;
   declare reattaching: Set<string>;
 
   private get host(): HostContext { return this.ctx as unknown as HostContext; }
@@ -440,7 +473,7 @@ export class MainChatAcp extends Service {
     // Visibility policy lives in the profile config (never in this package), so a
     // new build of the plugin cannot silently reset it.
     this.modelPolicy = resolveModelPolicy(config, { log: (message) => this.host.logger.error(message) });
-    this.listeners = new Map(); this.bindings = new Map(); this.releasing = new Set(); this.handles = new Map(); this.probes = new Map(); this.catalogWork = null;
+    this.listeners = new Map(); this.bindings = new Map(); this.releasing = new Set(); this.handles = new Map(); this.nativeBridges = new Map(); this.workerDisposer = undefined; this.probes = new Map(); this.catalogWork = null;
     this.warmups = new Map();
     this.reattaching = new Set();
     // 模型目录缓存：轮询只读缓存，只有缓存过期（或显式刷新）才重读 ACP 探测。
@@ -565,6 +598,7 @@ export class MainChatAcp extends Service {
       // plugin record can be rejected by a peer-copied core (see recordPluginRecord).
       handoffRoot: this.config.stateDir,
       recordDiagnostic: (kind: string, detail: Readonly<Record<string, unknown>>) => this.recordDiagnostic(kind, detail),
+      beforePrompt: (binding: AcpBinding, signal: AbortSignal) => this.beforeAcpPrompt(binding, signal),
     } as unknown as AcpDriverDependencies);
     this.host.effect(() => this.host.agents.registerDriver('acp', provider));
     if (this.config.daemonSocket) {
@@ -593,16 +627,131 @@ export class MainChatAcp extends Service {
       const binding = this.bindings.get(sessionId);
       if (binding) await this.releaseBinding(binding as unknown as Binding);
     });
+    const subagents = this.host.get('subagents', false) as (AcpWorkerRegistryContext['subagents'] & NativeSubagentsService) | undefined;
+    if (subagents && typeof subagents.registerProvider === 'function'
+      && typeof subagents.startAuthorizedActivation === 'function'
+      && typeof subagents.listAuthorizedModels === 'function') {
+      this.host.effect(() => {
+        const dispose = registerAcpWorker({ subagents }, {
+          manager: this.manager,
+          identity: this.identity,
+          workspaceRoot: this.config.workspaceRoot,
+          authorize: (parent, parentSessionId) => {
+            if (parent.id !== parentSessionId || this.host.agents.get(parent.id) !== parent) {
+              throw new Error('ACP worker parent is not a live Host Agent');
+            }
+          },
+          subscribe: (sessionId, listener) => {
+            const set = this.listeners.get(sessionId) ?? new Set<(event: HostEvent) => void>();
+            this.listeners.set(sessionId, set);
+            set.add(listener);
+            return () => { set.delete(listener); if (set.size === 0) this.listeners.delete(sessionId); };
+          },
+          permissionKnobs: (parent) => {
+            const agent = this.host.agents.get(parent.id);
+            return agent ? this.permissionState.stateOf(agent.session) : undefined;
+          },
+          requestApproval: (request) => this.host.approval.request(request),
+        });
+        this.workerDisposer = dispose;
+        return async () => {
+          await dispose();
+          if (this.workerDisposer === dispose) this.workerDisposer = undefined;
+        };
+      });
+    }
     this.host.effect(() => async () => {
       for (const timer of this.discoveryTimers.values()) clearTimeout(timer);
       this.discoveryTimers.clear();
+      const workerResults = await Promise.allSettled(this.workerDisposer ? [this.workerDisposer()] : []);
       const results = await Promise.allSettled([...this.handles.values()].map((h) => h.dispose()));
+      const bridgeResults = await Promise.allSettled([...this.nativeBridges.keys()].map((id) => this.disposeNativeBridge(id)));
       try { await this.manager.close(); } finally {
-        const failed = results.filter((r) => r.status === 'rejected');
+        const failed = [...workerResults, ...results, ...bridgeResults].filter((r) => r.status === 'rejected');
         if (failed.length) throw new AggregateError(failed.map((r) => (r as PromiseRejectedResult).reason), 'External Agent cleanup failed');
       }
     });
   }
+  /** Create or reuse the short-lived native delegation endpoint for one ACP Session. */
+  private async bridgeFor(sessionId: string, engine: EngineName): Promise<NativeBridge | undefined> {
+    const existing = this.nativeBridges.get(sessionId);
+    const initialization = this.engineCapabilities.get(engine) as { agentCapabilities?: { mcpCapabilities?: { http?: boolean } } } | undefined;
+    if (initialization && initialization.agentCapabilities?.mcpCapabilities?.http !== true) return undefined;
+    if (existing) return existing;
+    const subagents = this.host.get('subagents', false) as NativeSubagentsService | undefined;
+    if (typeof this.manager.setMcpServers !== 'function'
+      || typeof subagents?.startAuthorizedActivation !== 'function'
+      || typeof subagents.listAuthorizedModels !== 'function') return undefined;
+    const bridge = await createNativeBridge({
+      parent: { agentId: sessionId, sessionId },
+      start: async (request: NativeBridgeRequest) => {
+        const parent = this.host.agents.get(sessionId);
+        if (!parent || parent.id !== sessionId || this.nativeBridges.get(sessionId) !== bridge) {
+          throw new Error('Native bridge parent session is no longer active');
+        }
+        const activation = await subagents.startAuthorizedActivation('subagent', {
+          provider: 'spawn',
+          model: { provider: request.provider, model: request.model },
+          parent,
+          prompt: [{ type: 'text', text: request.task }],
+          signal: request.signal,
+          label: request.task.trim().slice(0, 80) || 'Native subagent',
+        });
+        return {
+          result: activation.result.then((result) => {
+            if (result.stopReason !== 'completed') throw new Error('Native subagent did not complete successfully');
+            const text = result.output.filter((block) => block.type === 'text' && typeof block.text === 'string')
+              .map((block) => block.text ?? '').join('');
+            const truncation = '\n[结果已截断：超过 32,000 字符]';
+            return { text: text.length > 32_000 ? text.slice(0, 32_000 - truncation.length) + truncation : text };
+          }),
+          dispose: () => activation.dispose(),
+        };
+      },
+      listRoutes: (request) => {
+        const parent = this.host.agents.get(sessionId);
+        if (!parent || parent.id !== sessionId || this.nativeBridges.get(sessionId) !== bridge) {
+          throw new Error('Native bridge parent session is no longer active');
+        }
+        return subagents.listAuthorizedModels('subagent', { parent, ...request });
+      },
+      report: (diagnostic) => this.recordDiagnostic(`native-bridge:${diagnostic.kind}`, {
+        sessionId,
+        cause: causeExcerpt(diagnosticMessage(diagnostic.cause)),
+      }),
+    });
+    this.nativeBridges.set(sessionId, bridge);
+    return bridge;
+  }
+
+  /** Refresh ephemeral MCP credentials before an ACP prompt after Host recovery. */
+  private async beforeAcpPrompt(binding: AcpBinding, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    if (binding.engine !== 'agy' && binding.engine !== 'copilot') return;
+    const bridge = await this.bridgeFor(binding.dshSessionId, binding.engine);
+    if (!bridge) return;
+    const servers = [{
+      type: 'http' as const,
+      name: 'dsh-native-subagents',
+      url: bridge.url,
+      headers: [{ name: 'Authorization', value: bridge.authorization }],
+    }];
+    await this.manager.setMcpServers({
+      ...this.identity,
+      id: binding.id,
+      dshSessionId: binding.dshSessionId,
+      mcpServers: servers,
+    });
+    signal.throwIfAborted();
+  }
+
+  private async disposeNativeBridge(sessionId: string): Promise<void> {
+    const bridge = this.nativeBridges.get(sessionId);
+    if (!bridge) return;
+    this.nativeBridges.delete(sessionId);
+    await bridge.dispose();
+  }
+
   /**
    * Re-attach Host handles to every persisted engine binding.
    *
@@ -617,6 +766,7 @@ export class MainChatAcp extends Service {
     catch (error) { await this.recordFailure('restore-bindings', error); return; }
     for (const handle of handles) {
       if (!handle || typeof handle.dshSessionId !== 'string' || !handle.dshSessionId) continue;
+      if (handle.dshSessionId.startsWith('acp-worker-')) continue;
       if (archived.has(handle.dshSessionId)) continue;
       if (handle.initialize !== undefined && (handle.engine === 'agy' || handle.engine === 'copilot')) {
         this.engineCapabilities.set(handle.engine, handle.initialize);
@@ -674,7 +824,10 @@ export class MainChatAcp extends Service {
       this.listeners.delete(binding.dshSessionId);
       if (new Set(this.host.workspaceRegistry?.archivedSessionIds ?? []).has(binding.dshSessionId)) this.bindings.delete(binding.dshSessionId);
       await this.manager.closeSession({ ...this.identity, id: binding.id });
-    } finally { this.releasing.delete(binding.dshSessionId); }
+    } finally {
+      try { await this.disposeNativeBridge(binding.dshSessionId); }
+      finally { this.releasing.delete(binding.dshSessionId); }
+    }
   }
   async configurationChanged(event: HostEvent): Promise<void> {
     const binding = this.bindings.get(event.dshSessionId ?? '');
@@ -1303,6 +1456,7 @@ export class MainChatAcp extends Service {
     const inherited = this.inheritedSeed(agent);
     let binding = this.bindings.get(agent.id);
     let created: CreatedAgent | undefined;
+    let bridge: NativeBridge | undefined;
     let newPreparedId: string | undefined;
     let stage = 'create-engine-session';
     try {
@@ -1311,8 +1465,11 @@ export class MainChatAcp extends Service {
           `「${labels[engine]}」当前没有公布模型「${displayName}」：它可能已被本机的模型可见性策略隐藏，或该订阅尚未登录。请刷新模型列表；要使用它，请先在官方 CLI 里完成登录。`,
           { engine, provider: request.provider, model: request.model });
       }
+      try { bridge = await this.bridgeFor(sessionId, engine); }
+      catch (error) { await this.recordFailure('native-bridge:create', error); }
       binding = await this.manager.createDeferred({
         ...this.identity,
+        ...(bridge ? { mcpServers: [{ type: 'http' as const, name: 'dsh-native-subagents', url: bridge.url, headers: [{ name: 'Authorization', value: bridge.authorization }] }] } : {}),
         dshSessionId: sessionId,
         engine,
         cwd,
@@ -1374,6 +1531,7 @@ export class MainChatAcp extends Service {
       const cleanup: Promise<unknown>[] = [];
       if (created) cleanup.push(Promise.resolve().then(() => created!.dispose()));
       if (newPreparedId) cleanup.push(Promise.resolve().then(() => this.manager.closeSession({ ...this.identity, id: newPreparedId! })));
+      if (bridge) cleanup.push(this.disposeNativeBridge(sessionId));
       await Promise.allSettled(cleanup);
       this.handles.delete(sessionId);
       this.bindings.delete(sessionId);

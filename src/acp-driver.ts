@@ -460,6 +460,8 @@ export interface AcpDriverDependencies {
    * must still leave evidence, so the driver reports both ways.
    */
   readonly recordDiagnostic?: (kind: string, detail: Readonly<Record<string, unknown>>) => void;
+  /** Refresh session-scoped MCP credentials before any ACP prompt, including after Host recovery. */
+  readonly beforePrompt?: (binding: AcpBinding, signal: AbortSignal) => Promise<void>;
 }
 
 /** Provider of unpublished drivers, as the Host's AgentLoop expects it. */
@@ -1692,6 +1694,8 @@ export class AcpAgentDriver {
       // Attach immediately; a synchronous event can settle before prompt() returns.
       terminal.promise.catch(() => {});
       try {
+        signal.throwIfAborted();
+        await this.dependencies.beforePrompt?.(binding, signal);
         signal.throwIfAborted();
         // `retry` clears a login-required latch the first 401 may have set: the
         // CLI renews its own credentials, so the same prompt is attempted again.

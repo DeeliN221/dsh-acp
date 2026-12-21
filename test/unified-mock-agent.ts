@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 const legacy = process.argv.includes('--legacy');
 const unauthenticated = process.argv.includes('--unauthenticated');
+const httpMcp = process.argv.includes('--http-mcp');
 const sessions = new Map();
 /** `session/set_model` is a DSH extension the SDK has no typed handler for. */
 interface SetModelParams { sessionId: string; modelId: string }
@@ -24,7 +25,7 @@ const configs = (s): SessionConfigOption[] => [{ id: 'runtime-model', name: 'Mod
   // simulates an engine that exposes no tier at all.
   ...(process.argv.includes('--no-effort') ? [] : [{ id: 'reasoning_effort', name: 'Reasoning effort', category: 'thought_level', type: 'select' as const,
     currentValue: s.effort ?? 'medium', options: tiers.map(value => ({ value, name: value })) }])];
-const app = agent().onRequest('initialize', () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: false }, agentInfo: { name: 'synthetic unified ACP', version: '1' } }))
+const app = agent().onRequest('initialize', () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: false, ...(httpMcp ? { mcpCapabilities: { http: true } } : {}) }, agentInfo: { name: 'synthetic unified ACP', version: '1' } }))
   .onRequest('session/new', ({ params }) => {
     if (unauthenticated) throw RequestError.authRequired();
     const sessionId = randomUUID(); const s = { model: process.argv.includes('--agy') ? 'gemini-live' : 'claude-live', dynamic: false, effort: 'medium', cwd: params.cwd };

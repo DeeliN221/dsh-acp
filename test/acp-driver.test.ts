@@ -136,13 +136,13 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
 // The Host module imports the maintained DSH core; this suite owns only the
 // subscription driver, so the core shell is the same fixture the Host tests use.
-registerHooks({ resolve(specifier, context, next) {
+const coreFixture = registerHooks({ resolve(specifier, context, next) {
   if (['@deepseek-ai/cordis', '@deepseek-ai/dsh-session', '@deepseek-ai/dsh-agent', '@deepseek-ai/dsh-scope', '@deepseek-ai/dsh-llm'].includes(specifier)) {
     return { url: new URL('./mainchat-core-stub.ts', import.meta.url).href, shortCircuit: true };
   }
   return next(specifier, context);
 } });
-const { AcpModelMetadata } = await import('../src/mainchat-host.ts');
+const { AcpModelMetadata } = await import('../src/mainchat-host.ts').finally(() => coreFixture.deregister());
 /**
  * The adapter's metadata surface as the Host reads it: the provider argument
  * belongs to the call even where the subscription adapter ignores it.

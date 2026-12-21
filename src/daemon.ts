@@ -338,6 +338,8 @@ export class AcpDaemon {
         return this.manager.isLive(raw);
       case 'setDeferredModel':
         return this.manager.setDeferredModel(raw);
+      case 'setMcpServers':
+        return this.manager.setMcpServers(raw);
       case 'suspendSession':
         return this.manager.suspendSession(args.input as never, typeof args.reason === 'string' ? args.reason : undefined);
       case 'durableHandles':
