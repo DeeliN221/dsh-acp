@@ -25,6 +25,15 @@ export interface NativeBridgeRouteRequest {
   readonly model?: string;
 }
 
+/** One DSH skill name to load for the external engine. */
+export interface NativeBridgeSkillRequest {
+  readonly name: string;
+  readonly signal: AbortSignal;
+}
+
+/** Text or a safe error returned by one native bridge tool callback. */
+export type NativeBridgeToolResult = { readonly text: string } | { readonly error: string };
+
 /** Text returned by a native activation and its disposal operation. */
 export interface NativeBridgeActivation {
   readonly result: Promise<{ readonly text: string }>;
@@ -33,7 +42,7 @@ export interface NativeBridgeActivation {
 
 /** Diagnostic passed to the owning Host when a bridge operation fails. */
 export interface NativeBridgeDiagnostic {
-  readonly kind: 'activation-start-failed' | 'activation-dispose-failed' | 'routes-list-failed' | 'server-error';
+  readonly kind: 'activation-start-failed' | 'activation-dispose-failed' | 'routes-list-failed' | 'skill-load-failed' | 'server-error';
   readonly parent: NativeBridgeParent;
   readonly cause: unknown;
 }
@@ -41,8 +50,9 @@ export interface NativeBridgeDiagnostic {
 /** Input needed to create one parent-session-bound MCP endpoint. */
 export interface CreateNativeBridgeOptions {
   readonly parent: NativeBridgeParent;
-  readonly start: (request: NativeBridgeRequest) => Promise<NativeBridgeActivation>;
-  readonly listRoutes: (request: NativeBridgeRouteRequest) => Promise<string>;
+  readonly start?: (request: NativeBridgeRequest) => Promise<NativeBridgeActivation>;
+  readonly listRoutes?: (request: NativeBridgeRouteRequest) => Promise<string>;
+  readonly loadSkill?: (request: NativeBridgeSkillRequest) => Promise<NativeBridgeToolResult>;
   readonly report: (diagnostic: NativeBridgeDiagnostic) => void;
 }
 
@@ -50,6 +60,8 @@ export interface CreateNativeBridgeOptions {
 export interface NativeBridge {
   readonly url: string;
   readonly authorization: string;
+  /** The MCP skill loader name when this bridge exposes one. */
+  readonly skillTool?: string;
   dispose(): Promise<void>;
 }
 
@@ -58,7 +70,7 @@ interface NativeBridgeSession {
   readonly transport: NodeStreamableHTTPServerTransport;
 }
 
-type NativeToolResult = { readonly text: string } | { readonly error: string };
+type NativeToolResult = NativeBridgeToolResult;
 
 /**
  * Start a loopback Streamable HTTP MCP server for one parent session.
@@ -99,6 +111,7 @@ export async function createNativeBridge(options: CreateNativeBridgeOptions): Pr
   }
 
   async function start(request: Omit<NativeBridgeRequest, 'signal'>, requestSignal: AbortSignal): Promise<NativeToolResult> {
+    if (options.start === undefined) return { error: 'Native subagent activation is unavailable.' };
     const signal = AbortSignal.any([shutdown.signal, requestSignal]);
     let activation: NativeBridgeActivation | undefined;
     let disposeActivation: Promise<void> | undefined;
@@ -128,11 +141,22 @@ export async function createNativeBridge(options: CreateNativeBridgeOptions): Pr
   }
 
   async function listRoutes(request: Omit<NativeBridgeRouteRequest, 'signal'>, requestSignal: AbortSignal): Promise<NativeToolResult> {
+    if (options.listRoutes === undefined) return { error: 'Native model routes are unavailable.' };
     try {
       return { text: await options.listRoutes({ ...request, signal: AbortSignal.any([shutdown.signal, requestSignal]) }) };
     } catch (cause) {
       report({ kind: 'routes-list-failed', parent: options.parent, cause });
       return { error: 'Native model routes are unavailable.' };
+    }
+  }
+
+  async function loadSkill(request: Omit<NativeBridgeSkillRequest, 'signal'>, requestSignal: AbortSignal): Promise<NativeToolResult> {
+    if (options.loadSkill === undefined) return { error: 'DSH skill loading is unavailable.' };
+    try {
+      return await options.loadSkill({ ...request, signal: AbortSignal.any([shutdown.signal, requestSignal]) });
+    } catch (cause) {
+      report({ kind: 'skill-load-failed', parent: options.parent, cause });
+      return { error: 'DSH skill could not be loaded.' };
     }
   }
 
@@ -143,33 +167,51 @@ export async function createNativeBridge(options: CreateNativeBridgeOptions): Pr
 
   function createMcp(): McpServer {
     const mcp = new McpServer({ name: 'dsh-native-bridge', version: '1.0.0' });
-    mcp.registerTool('list_native_routes', {
-      title: 'List available native model routes',
-      description: 'List only native provider and model routes authorized for this parent session. Set provider or model to narrow the list. Parent identity is fixed by this connection.',
-      inputSchema: z.object({
-        provider: z.string().min(1).max(256).optional().describe('Optional exact native route provider filter.'),
-        model: z.string().min(1).max(256).optional().describe('Optional exact model id filter.'),
-      }),
-      outputSchema: z.object({ text: z.string() }),
-    }, async ({ provider, model }, context) => {
-      if (disposed) return toolResult({ error: 'Native bridge is closed.' });
-      const result = await track(listRoutes({ provider, model }, context.mcpReq.signal));
-      return toolResult(result);
-    });
-    mcp.registerTool('start_subagent', {
-      title: 'Start a native subagent',
-      description: 'Start one native subagent with an explicit provider, model, and task. The provider and model select the native route. Parent identity is fixed by this connection and cannot be supplied or changed by the request.',
-      inputSchema: z.object({
-        provider: z.string().min(1).max(256).describe('Exact native model route provider.'),
-        model: z.string().min(1).max(256).describe('Exact model id under the selected provider.'),
-        task: z.string().min(1).max(20_000).describe('Task for the native subagent.'),
-      }),
-      outputSchema: z.object({ text: z.string() }),
-    }, async ({ provider, model, task }, context) => {
-      if (disposed) return toolResult({ error: 'Native bridge is closed.' });
-      const result = await track(start({ provider, model, task }, context.mcpReq.signal));
-      return toolResult(result);
-    });
+    if (options.listRoutes !== undefined) {
+      mcp.registerTool('list_native_routes', {
+        title: 'List available native model routes',
+        description: 'List only native provider and model routes authorized for this parent session. Set provider or model to narrow the list. Parent identity is fixed by this connection.',
+        inputSchema: z.object({
+          provider: z.string().min(1).max(256).optional().describe('Optional exact native route provider filter.'),
+          model: z.string().min(1).max(256).optional().describe('Optional exact model id filter.'),
+        }),
+        outputSchema: z.object({ text: z.string() }),
+      }, async ({ provider, model }, context) => {
+        if (disposed) return toolResult({ error: 'Native bridge is closed.' });
+        const result = await track(listRoutes({ provider, model }, context.mcpReq.signal));
+        return toolResult(result);
+      });
+    }
+    if (options.start !== undefined) {
+      mcp.registerTool('start_subagent', {
+        title: 'Start a native subagent',
+        description: 'Start one native subagent with an explicit provider, model, and task. The provider and model select the native route. Parent identity is fixed by this connection and cannot be supplied or changed by the request.',
+        inputSchema: z.object({
+          provider: z.string().min(1).max(256).describe('Exact native model route provider.'),
+          model: z.string().min(1).max(256).describe('Exact model id under the selected provider.'),
+          task: z.string().min(1).max(20_000).describe('Task for the native subagent.'),
+        }),
+        outputSchema: z.object({ text: z.string() }),
+      }, async ({ provider, model, task }, context) => {
+        if (disposed) return toolResult({ error: 'Native bridge is closed.' });
+        const result = await track(start({ provider, model, task }, context.mcpReq.signal));
+        return toolResult(result);
+      });
+    }
+    if (options.loadSkill !== undefined) {
+      mcp.registerTool('dsh_skill', {
+        title: 'Load a DSH skill',
+        description: 'Load the full instructions for a skill named in the DSH session skill catalog. Use this MCP tool for DSH skills; engine built-in skill tools do not know the DSH catalog.',
+        inputSchema: z.object({
+          name: z.string().min(1).max(256).describe('Exact skill name from the DSH session skill catalog.'),
+        }),
+        outputSchema: z.object({ text: z.string() }),
+      }, async ({ name }, context) => {
+        if (disposed) return toolResult({ error: 'Native bridge is closed.' });
+        const result = await track(loadSkill({ name }, context.mcpReq.signal));
+        return toolResult(result);
+      });
+    }
     return mcp;
   }
 
@@ -293,6 +335,7 @@ export async function createNativeBridge(options: CreateNativeBridgeOptions): Pr
   return {
     url: `${endpoint}/mcp`,
     authorization,
+    ...(options.loadSkill === undefined ? {} : { skillTool: 'dsh_skill' }),
     dispose(): Promise<void> {
       if (disposePromise !== undefined) return disposePromise;
       disposed = true;

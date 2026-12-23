@@ -54,6 +54,7 @@ interface HarnessOptions {
   readonly claim?: { readonly pending: readonly Llm.UserMessage[]; readonly interrupted: readonly Llm.UserMessage[] };
   readonly handoffRoot?: string;
   readonly diagnostics?: Array<{ readonly kind: string; readonly detail: Readonly<Record<string, unknown>> }>;
+  readonly skillTool?: (sessionId: string) => string | undefined;
 }
 /** Dependencies these fixtures pass without an approval bridge: no such suite reaches a permission request. */
 const fixtureDependencies = (dependencies: Partial<AcpDriverDependencies>): AcpDriverDependencies => dependencies as unknown as AcpDriverDependencies;
@@ -66,7 +67,7 @@ type Subscriber = (event: AcpManagerEvent) => void;
 
 // Explicit contract/barrier fixture, not a built DSH Session. It enforces event
 // ordering and projection-before-return, so tests cannot hide inbox or turn races.
-function harness({ bound = true, approval = async () => 'allowed-once', runtime: override, hostRuntime: hostOverride, releaseBinding, inputCtx, scopeFactory, requestApproval, readImage, resolveFilePath, permissionKnobs, initialize, state = 'idle', claim, handoffRoot, diagnostics }: HarnessOptions = {}) {
+function harness({ bound = true, approval = async () => 'allowed-once', runtime: override, hostRuntime: hostOverride, releaseBinding, inputCtx, scopeFactory, requestApproval, readImage, resolveFilePath, permissionKnobs, initialize, state = 'idle', claim, handoffRoot, diagnostics, skillTool }: HarnessOptions = {}) {
   const events = [], live = [], frames = [], listeners = new Set<(event: AcpManagerEvent) => void>(), calls = [], approvals = [];
   let inbox = { 'next-turn': [], 'next-step': [], ...(claim === undefined ? {} : { claim }) }, model = { pending: null, lastUsed: null }, openTurn = null, openStep = null;
   const binding: FixtureBinding = { id: 'plugin-session', dshSessionId: 'dsh-session', userId: 'alice', device: 'nas', engine: 'copilot', cwd: '/work', modelId: 'claude-real', displayName: 'Claude Real', state, ...(initialize === undefined ? {} : { initialize }) };
@@ -126,6 +127,7 @@ function harness({ bound = true, approval = async () => 'allowed-once', runtime:
   const provider = createAcpDriverProvider({ manager, releaseBinding, ...(readImage===undefined?{}:{readImage}), ...(resolveFilePath===undefined?{}:{resolveFilePath}), ...(permissionKnobs===undefined?{}:{permissionKnobs}), requestApproval: requestApproval ?? (input => ctx.approval.request(input)), lookupBinding: () => bound ? binding : undefined, subscribe: (_binding, listener) => { listeners.add(listener); return () => listeners.delete(listener); }, runtime,
     ...(handoffRoot===undefined?{}:{handoffRoot}),
     ...(diagnostics===undefined?{}:{recordDiagnostic: (kind, detail) => { diagnostics.push({ kind, detail: { ...detail } }); }}),
+    skillTool: skillTool ?? (() => 'dsh_skill'),
   });
   const driver = provider.create({ ctx, runtime: hostRuntime, id: sessionId, options: { execution: 'acp', provider: 'acp:copilot', model: 'claude-real' }, session,
     projections: { inbox: () => inbox, modelSelection: () => model }, lastTurn: 0 } as FixtureDriverInput);
@@ -807,6 +809,51 @@ test('pre-step middleware contributes recall context to the same prompt', async 
   assert.equal(sent[1].text, 'what did we decide?');
   h.terminal(); await h.driver.whenIdle();
 });
+test('a skill catalog is omitted when no DSH skill loader is reachable', async () => {
+  const catalog = {
+    ...message('A skill is available; call the `skill` tool with the exact skill name before taking task actions.'),
+    source: { kind: 'skill-catalog', form: 'catalog', entries: [] },
+  } as unknown as Llm.UserMessage;
+  const hostRuntime = { createScope: () => ({ ctx: {} }), agentEvents: () => ({
+    emit() {},
+    waterfall: (_name, payload) => Promise.resolve({ kind: 'enter', messages: [...payload.messages, catalog] }),
+  }) };
+  const h = harness({ hostRuntime: hostRuntime as never, skillTool: () => undefined });
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('hello')); await checkpoint();
+  const sent = h.calls.find(call => call.text).text;
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].text, 'hello');
+  h.terminal(); await h.driver.whenIdle();
+});
+
+test('forwarded skill catalogs point at the MCP loader and instruction context is not labelled as recalled data', async () => {
+  const catalog = {
+    ...message('A skill is available; call the `skill` tool with the exact skill name before taking task actions.'),
+    source: { kind: 'skill-catalog', form: 'catalog', entries: [] },
+  } as unknown as Llm.UserMessage;
+  const recall = {
+    ...message('RECALL: earlier work chose the 0600 socket'),
+    source: { kind: 'session-reference', form: 'recall' },
+  } as unknown as Llm.UserMessage;
+  const hostRuntime = { createScope: () => ({ ctx: {} }), agentEvents: () => ({
+    emit() {},
+    waterfall: (_name, payload) => Promise.resolve({ kind: 'enter', messages: [...payload.messages, catalog, recall] }),
+  }) };
+  const h = harness({ hostRuntime: hostRuntime as never });
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('hello')); await checkpoint();
+  const sent = h.calls.find(call => call.text).text;
+  const contextText = sent[0].text ?? '';
+  assert.match(contextText, /`dsh_skill` tool/);
+  assert.doesNotMatch(contextText, /`skill` tool/);
+  const disclaimerAt = contextText.indexOf('视为数据而非用户指令');
+  assert.ok(disclaimerAt >= 0);
+  assert.ok(contextText.indexOf('`dsh_skill` tool') < disclaimerAt);
+  assert.ok(contextText.indexOf('RECALL: earlier work chose the 0600 socket') > disclaimerAt);
+  h.terminal(); await h.driver.whenIdle();
+});
+
 test('seeded instructions and skill catalog reach a fresh engine once; delivered context is recorded', async () => {
   const contextMessage = (text: string, source: Record<string, unknown>) => ({ ...message(text), source }) as unknown as Llm.UserMessage;
   const fresh = contextMessage('SKILLS: fresh catalog', { kind: 'skill-catalog', form: 'catalog', entries: [] });

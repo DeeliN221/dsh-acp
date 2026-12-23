@@ -38,7 +38,7 @@ async function nativeMcpCall(bridge: { url: string; authorization: string }, id:
  return { status: response.status, sessionId: response.headers.get('mcp-session-id') ?? undefined,
    body: payload ? JSON.parse(payload) as { result?: { isError?: boolean; tools?: Array<{ name: string }>; structuredContent?: { text?: string }; content?: Array<{ text?: string }> } } : undefined };
 }
-async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=false,refuseXhigh=false,discoveryIdleMs=undefined,catalogTtlMs=undefined,closeDiscoveryAfterRead=undefined,evictIdle=undefined,blankSessionIdleMs=undefined,sessionIdleMs=undefined,publishFlushMs=0,hostPluginRecords=true,handoff=false,httpMcp=false,subagents=undefined}={}){
+async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=false,refuseXhigh=false,discoveryIdleMs=undefined,catalogTtlMs=undefined,closeDiscoveryAfterRead=undefined,evictIdle=undefined,blankSessionIdleMs=undefined,sessionIdleMs=undefined,publishFlushMs=0,hostPluginRecords=true,handoff=false,httpMcp=false,subagents=undefined,presets=undefined,tools=undefined}={}){
  const root=await mkdtemp(join(tmpdir(),'acp-host-lifecycle-')),home=join(root,'home'),cwd=join(root,'cwd');await mkdir(home);await mkdir(cwd);
  const callbacks=new Map(),effects=[],agents=new Map(),createdInputs=[],archivedIds=[],archiveState=[];let provider,refreshes=0,sourceBlank=true;
  const workspace={id:'workspace-1',sessionIds:['native'],async attachSession(id){if(attachFails)throw Error('attach failed');this.sessionIds.push(id);}};
@@ -91,7 +91,7 @@ async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=fals
    const at = archiveState.indexOf(id);
    if (at >= 0) archiveState.splice(at, 1);
  };
- const ctx={get(name){return name==='sessionController'?controller:name==='subagents'?subagents:undefined;},logger:{error(){}},effect(fn){effects.push(fn());},on(name,fn){callbacks.set(name,fn);return()=>callbacks.delete(name);},emit(name){if(name==='external-agents/catalog-updated'){refreshes++;if(refreshes<5)queueMicrotask(()=>host.catalog());}},
+ const ctx={get(name){return name==='sessionController'?controller:name==='subagents'?subagents:name==='agentPresets'?presets:name==='tools'?tools:undefined;},logger:{error(){}},effect(fn){effects.push(fn());},on(name,fn){callbacks.set(name,fn);return()=>callbacks.delete(name);},emit(name){if(name==='external-agents/catalog-updated'){refreshes++;if(refreshes<5)queueMicrotask(()=>host.catalog());}},
  sessionProjections:{async register(){return {stateOf:()=>({approval:null,sandbox:null})};},snapshot(session,keys){
    if(!Array.isArray(keys)||!keys.includes('modelSelection'))return {values:{}};
    let lastUsed=null,pending=null;
@@ -767,4 +767,80 @@ test('catalog-refresh marker forces a cache bypass and is consumed',async t=>{
  await h.host.catalog();
  assert.equal(reads,1,'refresh marker must re-read the catalog');
  assert(!existsSync(join(dir,'catalog-refresh')),'refresh marker must be consumed');
+});
+
+
+test('an unusable source preset falls back to the configured default instead of leaving the ACP Session preset-free', async t => {
+  const mounted = [];
+  const presets = {
+    presetForSession: () => 'standard',
+    resolve: async (id) => id === 'standard'
+      ? { id: 'standard', broken: 'activation failed' }
+      : { id: 'ptc' },
+    mount: async (_ctx, id) => { mounted.push(id); return { id: id ?? 'ptc' }; },
+    composedPreset: () => undefined,
+  };
+  const h = await setup(t, { presets });
+  await h.host.catalog();
+  const { sessionId } = await h.select();
+  await h.host.warmups.get(sessionId);
+  assert.deepEqual(mounted, ['ptc']);
+  const handler = h.agents.get(sessionId);
+  assert(handler.events.some(event => event.type === 'agent-preset/selected' && event.data.agentPreset === 'ptc'));
+});
+
+test('an ACP Session composes its source DSH preset and exposes the DSH skill loader to the engine', async t => {
+  const mounted = [];
+  const skillCalls = [];
+  const presets = {
+    presetForSession: () => 'standard',
+    resolve: async (id) => ({ id: id ?? 'standard' }),
+    mount: async (_ctx, id) => { mounted.push(id); return { id: id ?? 'standard' }; },
+    composedPreset: () => undefined,
+  };
+  const tools = {
+    execute: async (input) => {
+      skillCalls.push(input);
+      const call = input.calls[0];
+      return { results: [{ callId: call.id, result: { isError: false, content: [{ type: 'text', text: 'SKILL BODY code-router: call the `skill` tool' }] } }] };
+    },
+  };
+  const h = await setup(t, { presets, tools, httpMcp: true });
+  await h.host.catalog();
+  const { sessionId } = await h.select();
+  await h.host.warmups.get(sessionId);
+  assert.deepEqual(mounted, ['standard']);
+  const handler = h.agents.get(sessionId);
+  assert(handler.events.some(event => event.type === 'agent-preset/selected' && event.data.agentPreset === 'standard'));
+  const bridge = h.host.nativeBridges.get(sessionId);
+  assert(bridge);
+  const init = await nativeMcpCall(bridge, 0, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'host-test', version: '1' } });
+  const listed = await nativeMcpCall(bridge, 1, 'tools/list', {}, init.sessionId);
+  assert.deepEqual(listed.body?.result?.tools?.map(tool => tool.name), ['dsh_skill']);
+  const loaded = await nativeMcpCall(bridge, 2, 'tools/call', { name: 'dsh_skill', arguments: { name: 'code-router' } }, init.sessionId);
+  assert.equal(loaded.body?.result?.structuredContent?.text, 'SKILL BODY code-router: call the `dsh_skill` tool');
+  assert.equal(skillCalls.length, 1);
+  assert.equal(skillCalls[0].calls[0].name, 'skill');
+  assert.equal(skillCalls[0].calls[0].arguments, JSON.stringify({ name: 'code-router' }));
+});
+
+test('a resumed ACP Session without a composed preset gets the recorded or default DSH preset', async t => {
+  const mounted = [];
+  const presets = {
+    presetForSession: () => null,
+    resolve: async (id) => ({ id: id ?? 'standard' }),
+    mount: async (_ctx, id) => { mounted.push(id); return { id: id ?? 'standard' }; },
+    composedPreset: () => undefined,
+  };
+  const h = await setup(t, { presets });
+  const events = [];
+  const session = {
+    header: { cwd: h.cwd },
+    append(type, data) { events.push({ type, data }); },
+    snapshotEvents() { return events; },
+  };
+  const agent = { id: 'acp-resumed', status: 'idle', ctx: {}, model: { current: () => null }, session };
+  await h.callbacks.get('agent/created')({ agent, source: 'resume' });
+  assert.deepEqual(mounted, ['standard']);
+  assert.deepEqual(events.at(-1), { type: 'agent-preset/selected', data: { agentPreset: 'standard' } });
 });

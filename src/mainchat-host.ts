@@ -25,7 +25,7 @@ import { validatePromptContent } from './acp-driver.ts';
 import { registerAcpWorker } from './acp-worker.ts';
 import type { AcpWorkerRegistryContext } from './acp-worker.ts';
 import { createNativeBridge } from './native-bridge.ts';
-import type { NativeBridge, NativeBridgeRequest } from './native-bridge.ts';
+import type { NativeBridge, NativeBridgeRequest, NativeBridgeToolResult } from './native-bridge.ts';
 import { causeExcerpt, diagnosticMessage, subscriptionFailure } from './subscription-messages.ts';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
@@ -105,6 +105,8 @@ interface HostAgent {
   status: string;
   session: HostSession;
   model: HostAgentModel;
+  /** The unpublished/live Agent context; present on real Host Agents, absent in doubles. */
+  readonly ctx?: unknown;
   runMaintenance<T>(fn: () => Promise<T>): Promise<T>;
   readonly inbox?: { readonly nextStep: ReadonlyArray<{ readonly id: string }> };
   /** Queue model-facing context for the next prompt without waking the agent. */
@@ -221,6 +223,39 @@ interface NativeSubagentsService {
     provider?: string;
     model?: string;
   }): Promise<string>;
+}
+
+/** DSH agent preset registry subset used to align an ACP Session with a native one. */
+interface AgentPresetService {
+  resolve(id?: string): Promise<{ readonly id: string; readonly broken?: string }>;
+  mount(ctx: Context, id?: string): Promise<{ readonly id: string }>;
+  presetForSession?(session: HostSession): string | null;
+  composedPreset?(ctx: Context): string | undefined;
+}
+
+/** One DSH tool-result content block as the bridge read model sees it. */
+interface ToolContentBlock {
+  readonly type?: unknown;
+  readonly text?: unknown;
+}
+
+/** One settled DSH tool call as the bridge read model sees it. */
+interface ToolCallOutcome {
+  readonly callId?: string;
+  readonly result?: {
+    readonly isError?: boolean;
+    readonly content?: readonly ToolContentBlock[];
+  };
+}
+
+/** DSH ToolsService subset used by the native bridge. */
+interface ToolsServiceLike {
+  get?(name: string, scope?: unknown): unknown;
+  execute(input: {
+    readonly calls: readonly { readonly type: 'tool-call'; readonly id: string; readonly name: string; readonly arguments: string }[];
+    readonly signal: AbortSignal;
+    readonly agent?: HostAgent;
+  }): Promise<{ readonly results?: readonly ToolCallOutcome[] }>;
 }
 
 interface HostContext {
@@ -609,6 +644,7 @@ export class MainChatAcp extends Service {
       // plugin record can be rejected by a peer-copied core (see recordPluginRecord).
       handoffRoot: this.config.stateDir,
       recordDiagnostic: (kind: string, detail: Readonly<Record<string, unknown>>) => this.recordDiagnostic(kind, detail),
+      skillTool: (sessionId: string) => this.dshSkillToolName(sessionId),
       beforePrompt: (binding: AcpBinding, signal: AbortSignal) => this.beforeAcpPrompt(binding, signal),
     } as unknown as AcpDriverDependencies);
     this.host.effect(() => this.host.agents.registerDriver('acp', provider));
@@ -626,7 +662,11 @@ export class MainChatAcp extends Service {
     }
     this.host.on('agent/created', async (payload: unknown) => {
       const { agent, source } = payload as { agent: HostAgent; source: string };
-      if (source !== 'resume' || this.host.agents.executionOf(agent.session) === 'acp') return;
+      if (this.host.agents.executionOf(agent.session) === 'acp') {
+        await this.alignEnginePreset(agent);
+        return;
+      }
+      if (source !== 'resume') return;
       try { this.restoreNativeHandoff(agent); }
       catch (error) { await this.recordFailure('continue-on-native:restore-context', error); }
     });
@@ -690,42 +730,55 @@ export class MainChatAcp extends Service {
     if (initialization && initialization.agentCapabilities?.mcpCapabilities?.http !== true) return undefined;
     if (existing) return existing;
     const subagents = this.host.get('subagents', false) as NativeSubagentsService | undefined;
-    if (typeof this.manager.setMcpServers !== 'function'
-      || typeof subagents?.startAuthorizedActivation !== 'function'
-      || typeof subagents.listAuthorizedModels !== 'function') return undefined;
+    const tools = this.host.get('tools', false) as ToolsServiceLike | undefined;
+    const canSubagents = typeof subagents?.startAuthorizedActivation === 'function'
+      && typeof subagents.listAuthorizedModels === 'function';
+    const canSkills = typeof tools?.execute === 'function';
+    if (typeof this.manager.setMcpServers !== 'function' || (!canSubagents && !canSkills)) return undefined;
     const bridge = await createNativeBridge({
       parent: { agentId: sessionId, sessionId },
-      start: async (request: NativeBridgeRequest) => {
-        const parent = this.host.agents.get(sessionId);
-        if (!parent || parent.id !== sessionId || this.nativeBridges.get(sessionId) !== bridge) {
-          throw new Error('Native bridge parent session is no longer active');
-        }
-        const activation = await subagents.startAuthorizedActivation('subagent', {
-          provider: 'spawn',
-          model: { provider: request.provider, model: request.model },
-          parent,
-          prompt: [{ type: 'text', text: request.task }],
-          signal: request.signal,
-          label: request.task.trim().slice(0, 80) || 'Native subagent',
-        });
-        return {
-          result: activation.result.then((result) => {
-            if (result.stopReason !== 'completed') throw new Error('Native subagent did not complete successfully');
-            const text = result.output.filter((block) => block.type === 'text' && typeof block.text === 'string')
-              .map((block) => block.text ?? '').join('');
-            const truncation = '\n[结果已截断：超过 32,000 字符]';
-            return { text: text.length > 32_000 ? text.slice(0, 32_000 - truncation.length) + truncation : text };
-          }),
-          dispose: () => activation.dispose(),
-        };
-      },
-      listRoutes: (request) => {
-        const parent = this.host.agents.get(sessionId);
-        if (!parent || parent.id !== sessionId || this.nativeBridges.get(sessionId) !== bridge) {
-          throw new Error('Native bridge parent session is no longer active');
-        }
-        return subagents.listAuthorizedModels('subagent', { parent, ...request });
-      },
+      ...(canSubagents ? {
+        start: async (request: NativeBridgeRequest) => {
+          const parent = this.host.agents.get(sessionId);
+          if (!parent || parent.id !== sessionId || this.nativeBridges.get(sessionId) !== bridge) {
+            throw new Error('Native bridge parent session is no longer active');
+          }
+          const activation = await subagents.startAuthorizedActivation('subagent', {
+            provider: 'spawn',
+            model: { provider: request.provider, model: request.model },
+            parent,
+            prompt: [{ type: 'text', text: request.task }],
+            signal: request.signal,
+            label: request.task.trim().slice(0, 80) || 'Native subagent',
+          });
+          return {
+            result: activation.result.then((result) => {
+              if (result.stopReason !== 'completed') throw new Error('Native subagent did not complete successfully');
+              const text = result.output.filter((block) => block.type === 'text' && typeof block.text === 'string')
+                .map((block) => block.text ?? '').join('');
+              const truncation = '\n[结果已截断：超过 32,000 字符]';
+              return { text: text.length > 32_000 ? text.slice(0, 32_000 - truncation.length) + truncation : text };
+            }),
+            dispose: () => activation.dispose(),
+          };
+        },
+        listRoutes: (request) => {
+          const parent = this.host.agents.get(sessionId);
+          if (!parent || parent.id !== sessionId || this.nativeBridges.get(sessionId) !== bridge) {
+            throw new Error('Native bridge parent session is no longer active');
+          }
+          return subagents.listAuthorizedModels('subagent', { parent, ...request });
+        },
+      } : {}),
+      ...(canSkills ? {
+        loadSkill: async (request) => {
+          const parent = this.host.agents.get(sessionId);
+          if (!parent || parent.id !== sessionId || this.nativeBridges.get(sessionId) !== bridge) {
+            throw new Error('Native bridge parent session is no longer active');
+          }
+          return this.loadDshSkill(parent, request.name, request.signal);
+        },
+      } : {}),
       report: (diagnostic) => this.recordDiagnostic(`native-bridge:${diagnostic.kind}`, {
         sessionId,
         cause: causeExcerpt(diagnosticMessage(diagnostic.cause)),
@@ -733,6 +786,43 @@ export class MainChatAcp extends Service {
     });
     this.nativeBridges.set(sessionId, bridge);
     return bridge;
+  }
+
+  /** Execute the session's own DSH `skill` tool for the external engine's MCP bridge. */
+  private async loadDshSkill(parent: HostAgent, name: string, signal: AbortSignal): Promise<NativeBridgeToolResult> {
+    const tools = this.host.get('tools', false) as ToolsServiceLike | undefined;
+    if (typeof tools?.execute !== 'function') return { error: 'DSH skill loading is unavailable.' };
+    const callId = `dsh-skill-${randomUUID()}`;
+    const batch = await tools.execute({
+      calls: [{ type: 'tool-call', id: callId, name: 'skill', arguments: JSON.stringify({ name }) }],
+      signal,
+      agent: parent,
+    });
+    const outcome = batch.results?.find(result => result.callId === callId) ?? batch.results?.[0];
+    if (outcome === undefined) return { error: 'DSH skill loading returned no result.' };
+    const content = Array.isArray(outcome.result?.content) ? outcome.result.content : [];
+    const text = content
+      .filter(block => block?.type === 'text' && typeof block.text === 'string')
+      .map(block => block.text as string)
+      .join('\n');
+    if (outcome.result?.isError === true) return { error: text.trim() || 'DSH skill loading failed.' };
+    if (text.trim().length === 0) return { error: 'DSH skill loading returned no instructions.' };
+    return { text: text.replaceAll('`skill` tool', '`dsh_skill` tool') };
+  }
+
+  /** Name of the DSH skill loader the external engine can actually call for this Session. */
+  private dshSkillToolName(sessionId: string): string | undefined {
+    const bridge = this.nativeBridges.get(sessionId);
+    if (bridge?.skillTool === undefined) return undefined;
+    const parent = this.host.agents.get(sessionId);
+    if (!parent) return undefined;
+    const tools = this.host.get('tools', false) as ToolsServiceLike | undefined;
+    if (typeof tools?.get !== 'function') return undefined;
+    try {
+      return tools.get('skill', parent) === undefined ? undefined : bridge.skillTool;
+    } catch {
+      return undefined;
+    }
   }
 
   /** Refresh ephemeral MCP credentials before an ACP prompt after Host recovery. */
@@ -1149,6 +1239,34 @@ export class MainChatAcp extends Service {
     };
   }
 
+  /** Compose the DSH preset on a live or resumed ACP Agent that predates preset alignment. */
+  private async alignEnginePreset(agent: HostAgent): Promise<void> {
+    const presets = this.host.get('agentPresets', false) as AgentPresetService | undefined;
+    if (presets === undefined || typeof presets.resolve !== 'function' || typeof presets.mount !== 'function') return;
+    const ctx = agent.ctx;
+    if (ctx === undefined || ctx === null) return;
+    try {
+      if (typeof presets.composedPreset === 'function' && presets.composedPreset(ctx as Context) !== undefined) return;
+      const recorded = typeof presets.presetForSession === 'function' ? presets.presetForSession(agent.session) : null;
+      const usable = async (id?: string): Promise<string | undefined> => {
+        try {
+          const resolved = await presets.resolve(id);
+          return resolved.broken === undefined ? resolved.id : undefined;
+        } catch {
+          return undefined;
+        }
+      };
+      const resolvedId = await usable(recorded ?? undefined) ?? (recorded === null ? undefined : await usable());
+      if (resolvedId === undefined) throw new Error('no usable DSH agent preset');
+      await presets.mount(ctx as Context, resolvedId);
+      if (recorded === null && typeof agent.session.append === 'function') {
+        agent.session.append('agent-preset/selected', { agentPreset: resolvedId });
+      }
+    } catch (error) {
+      await this.recordFailure('resume:preset', error);
+    }
+  }
+
   /** Restore a handoff that a graceful close cleared before the model saw it. */
   private restoreNativeHandoff(agent: HostAgent): void {
     const { session } = agent;
@@ -1452,6 +1570,30 @@ export class MainChatAcp extends Service {
    * @param request - provider, model and optional reasoning effort to confirm.
    * @returns the new Session and its confirmed selection.
    */
+  /** Resolve the same DSH preset the internal agent would use; fall back to the configured default. */
+  private async resolveEnginePreset(source: HostAgent): Promise<string | undefined> {
+    const presets = this.host.get('agentPresets', false) as AgentPresetService | undefined;
+    if (presets === undefined || typeof presets.resolve !== 'function' || typeof presets.mount !== 'function') return undefined;
+    const recorded = typeof presets.presetForSession === 'function' ? presets.presetForSession(source.session) : null;
+    const usable = async (id?: string): Promise<string | undefined> => {
+      try {
+        const resolved = await presets.resolve(id);
+        if (resolved.broken !== undefined) throw new Error(resolved.broken);
+        return resolved.id;
+      } catch (error) {
+        await this.recordFailure('select:preset-resolve', error);
+        return undefined;
+      }
+    };
+    const selected = await usable(recorded ?? undefined);
+    if (selected !== undefined) return selected;
+    if (recorded !== null) {
+      const fallback = await usable();
+      if (fallback !== undefined) return fallback;
+    }
+    return undefined;
+  }
+
   private async createEngineSession(
     agent: HostAgent,
     engine: EngineName,
@@ -1509,13 +1651,25 @@ export class MainChatAcp extends Service {
         displayName: binding.displayName,
         ...(initialEffort === undefined ? {} : { reasoningEffort: initialEffort }),
       };
+      const presetId = await this.resolveEnginePreset(agent);
       created = await this.host.agents.create({
         sessionId,
         meta: inherited.isSeeded ? { cwd, parentSession: agent.id, isSeeded: true } : { cwd, isSeeded: false },
         inheritedEventCount: inherited.length,
         seed: inherited.seed,
         agentOptions: { execution: 'acp', provider: request.provider, model: binding.modelId },
-        setup: async (_ctx, external) => {
+        setup: async (agentCtx, external) => {
+          if (presetId !== undefined) {
+            const presets = this.host.get('agentPresets', false) as AgentPresetService | undefined;
+            if (presets !== undefined && typeof presets.mount === 'function') {
+              try {
+                await presets.mount(agentCtx, presetId);
+                external.session.append('agent-preset/selected', { agentPreset: presetId });
+              } catch (error) {
+                await this.recordFailure('select:preset-mount', error);
+              }
+            }
+          }
           for (const ev of inherited.setupEvents) external.session.append(ev.type, ev.data);
           this.recordPluginRecord(external.session, 'plugin:acp/session-bound', {
             engine,

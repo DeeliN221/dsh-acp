@@ -83,6 +83,32 @@ async function waitForCount(readCount: () => number, expected: number): Promise<
   assert.fail(`Expected ${expected} native calls, got ${readCount()}`);
 }
 
+test('bridge exposes DSH skill loading as the dsh_skill MCP tool', async t => {
+  const loads: string[] = [];
+  const bridge = await createNativeBridge({
+    parent: { agentId: 'parent-a', sessionId: 'session-a' },
+    loadSkill: async ({ name }) => {
+      loads.push(name);
+      if (name === 'missing') return { error: 'skill "missing" is unavailable' };
+      return { text: `SKILL BODY ${name}` };
+    },
+    report: () => {},
+  });
+  t.after(() => bridge.dispose());
+
+  const init = await call(bridge, 0, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } });
+  assert(init.sessionId);
+  const session = sessionHeader(init.sessionId);
+  const listed = await call(bridge, 1, 'tools/list', undefined, session);
+  assert.deepEqual(listed.body?.result?.tools?.map(tool => tool.name), ['dsh_skill']);
+  const loaded = await call(bridge, 2, 'tools/call', { name: 'dsh_skill', arguments: { name: 'code-router' } }, session);
+  assert.equal(rpcText(loaded.body), 'SKILL BODY code-router');
+  const missing = await call(bridge, 3, 'tools/call', { name: 'dsh_skill', arguments: { name: 'missing' } }, session);
+  assert.equal(missing.body?.result?.isError, true);
+  assert.equal(missing.body?.result?.content?.[0]?.text, 'skill "missing" is unavailable');
+  assert.deepEqual(loads, ['code-router', 'missing']);
+});
+
 test('bridge exposes only scoped route and activation tools over Streamable HTTP', async t => {
   const routeQueries: { provider?: string; model?: string }[] = [];
   const bridge = await createNativeBridge({
@@ -205,6 +231,24 @@ test('notifications/cancelled aborts one live call while a parallel call keeps r
   const completed = await second;
   assert.equal(rpcText(completed.body), 'still running');
   assert.equal(pending.get('keep this task')?.request.signal.aborted, false);
+});
+
+test('a thrown skill load returns a fixed error and reports the diagnostic', async t => {
+  const reported: string[] = [];
+  const bridge = await createNativeBridge({
+    parent: { agentId: 'parent-a', sessionId: 'session-a' },
+    loadSkill: async () => { throw new Error('private skill failure') },
+    report: diagnostic => reported.push(diagnostic.kind),
+  });
+  t.after(() => bridge.dispose());
+  const init = await call(bridge, 0, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } });
+  assert(init.sessionId);
+  const failed = await call(bridge, 1, 'tools/call', { name: 'dsh_skill', arguments: { name: 'code-router' } }, sessionHeader(init.sessionId));
+  assert.equal(failed.status, 200);
+  assert.equal(failed.body?.result?.isError, true);
+  assert.equal(rpcText(failed.body), undefined);
+  assert.equal(JSON.stringify(failed.body).includes('private skill failure'), false);
+  assert.deepEqual(reported, ['skill-load-failed']);
 });
 
 test('activation failures are reported and returned as MCP tool errors', async t => {
