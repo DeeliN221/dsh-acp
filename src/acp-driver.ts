@@ -1304,13 +1304,16 @@ export class AcpAgentDriver {
   /**
    * Whether this Session's own log already holds a finished engine turn.
    *
-   * A seeded Session's inherited prefix is excluded, so an engine switch reads
-   * false until its first prompt ends. A driver rebuilt by a Host restart reads
-   * true: the engine kept its context (or gets it back in the continuation).
+   * A seeded Session's inherited prefix is excluded, and so are the synthetic
+   * `forked` closers that trail a seed cut inside the source's open turn: they
+   * close inherited history, not an engine turn. An engine switch therefore
+   * reads false until its first prompt ends. A driver rebuilt by a Host restart
+   * reads true: the engine kept its context (or gets it back in the continuation).
    */
   engineHasTurns(): boolean {
     const own = this.session.ownEvents?.();
-    return own === undefined || own.some(event => event.type === 'turn/end');
+    return own === undefined || own.some(event => event.type === 'turn/end'
+      && (event.data as { readonly reason?: { readonly kind?: unknown } } | undefined)?.reason?.kind !== 'forked');
   }
   /**
    * Visible-history context to put in front of an engine that never saw it.

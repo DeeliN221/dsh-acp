@@ -214,6 +214,18 @@ for (const defaultPreset of ['standard', 'fixture-default']) {
         const { sessionId } = await commands.selectModel({ sessionId: sourceId, provider: 'acp:copilot', model: 'claude-live' });
         const external = ctx.agents.get(sessionId);
         assert.equal(ctx.agents.executionOf(external.session), 'acp');
+        // The Host lists the new engine Session as relayed from the Session it
+        // replaced, and the visible history lives under one inherited boundary.
+        const externalMeta = ctx.sessionQuery.getListMetadata(external.session);
+        assert.equal(externalMeta.relayFromSessionId, sourceId);
+        assert.equal(typeof externalMeta.relayAt, 'number');
+        const externalEvents = external.session.snapshotEvents();
+        const inheritedMarkers = externalEvents.filter(event => event.type === 'session/end-seed' && event.data?.inherited === true);
+        // Only the source preset scenario had native history before the switch.
+        assert.equal(inheritedMarkers.length, withSourcePreset ? 1 : 0);
+        if (withSourcePreset) {
+          assert.equal(Number(inheritedMarkers[0].seq), Number(external.session.inheritedEventCount));
+        }
         await acp.warmups.get(sessionId);
         const longText = `Large ACP input ${'x'.repeat(31_000)} end of original input`;
         if (overBudget) {
@@ -236,7 +248,11 @@ for (const defaultPreset of ['standard', 'fixture-default']) {
           assert(external.session.snapshotEvents().some(event => event.type === 'user/message' && event.data.source.kind === 'goal'));
         }
         external.session.append('plan/mode', { active: true });
-        assert.equal(external.session.snapshotEvents().some(event => event.type === 'agent-preset/selected'), withSourcePreset);
+        const externalPresets = external.session.snapshotEvents()
+          .slice(Number(external.session.inheritedEventCount))
+          .filter(event => event.type === 'agent-preset/selected')
+          .map(event => event.data.agentPreset);
+        assert.deepEqual(externalPresets, [withSourcePreset ? sourcePreset : defaultPreset]);
         const savedBefore = savedSelections.length;
         if (!withHistory) {
           const agentsBefore = ctx.agents.list().map(agent => agent.id);
@@ -262,6 +278,10 @@ for (const defaultPreset of ['standard', 'fixture-default']) {
         const agent = ctx.agents.get(switched.sessionId);
         const { header } = agent.session;
         const events = agent.session.snapshotEvents();
+        const nativeMeta = ctx.sessionQuery.getListMetadata(agent.session);
+        assert.equal(nativeMeta.relayFromSessionId, sessionId);
+        assert.equal(typeof nativeMeta.relayAt, 'number');
+        assert(!events.some(event => event.type === 'session/end-seed' && event.data?.inherited === true));
         assert.equal(header.agentPreset, defaultPreset);
         assert.equal(presetsAtPublication.get(agent.id), defaultPreset);
         assert.equal(header.cwd, root.path);
@@ -308,7 +328,7 @@ for (const defaultPreset of ['standard', 'fixture-default']) {
           assert.equal(ctx.agentPresets.composedPreset(agent.ctx), chosenPreset);
         }
         const expected = withSourcePreset ? custom.tools : ordinary.tools;
-        const continuation = { id: agent.id, selectedPreset, expected, digest, longText };
+        const continuation = { id: agent.id, sourceId: sessionId, selectedPreset, expected, digest, longText };
         if (withSourcePreset) {
           pending = continuation;
         } else {
@@ -335,6 +355,9 @@ for (const defaultPreset of ['standard', 'fixture-default']) {
         assert.equal(ctx.agentPresets.composedPreset(agent.ctx), pending.selectedPreset);
         assert.equal(ctx.permissionPresets.current(agent.session), 'workspace-write');
         assert.equal(ctx.goals.get(agent), undefined);
+        const pendingMeta = ctx.sessionQuery.getListMetadata(agent.session);
+        assert.equal(pendingMeta.relayFromSessionId, pending.sourceId);
+        assert.equal(typeof pendingMeta.relayAt, 'number');
         await assertFirstNativeRequest(agent, pending);
         reopen.push(pending);
       } finally {
@@ -342,12 +365,15 @@ for (const defaultPreset of ['standard', 'fixture-default']) {
       }
     });
     await t.test('cold reopen after the first prompt keeps the native model, preset, permissions and a single handoff', async () => {
-      for (const { id, selectedPreset, expected, digest } of reopen) {
+      for (const { id, sourceId: relayFrom, selectedPreset, expected, digest } of reopen) {
         assert.equal(ctx.agents.get(id), undefined);
         assert.equal(ctx.sessions.get(id), undefined);
         const reopened = await api.resolveAgent(id);
         assert(!('error' in reopened), reopened.error?.message);
         const { agent } = reopened;
+        const reopenedMeta = ctx.sessionQuery.getListMetadata(agent.session);
+        assert.equal(reopenedMeta.relayFromSessionId, relayFrom);
+        assert.equal(typeof reopenedMeta.relayAt, 'number');
         assert.equal(ctx.agentPresets.presetForSession(agent.session), selectedPreset);
         assert.equal(ctx.agentPresets.composedPreset(agent.ctx), selectedPreset);
         assert.equal(ctx.permissionPresets.current(agent.session), 'workspace-write');
@@ -362,3 +388,83 @@ for (const defaultPreset of ['standard', 'fixture-default']) {
     });
   });
 }
+
+test('ACP → ACP keeps the direct source and one inherited boundary', async t => {
+  const root = await mkdtempDisposable(join(tmpdir(), 'acp-to-acp-'));
+  const ctx = new Context();
+  t.after(async () => {
+    try { await ctx.fiber.dispose(); }
+    finally { await root.remove(); }
+  });
+  const adapter = new ProbeAdapter();
+  const sessions = join(root.path, 'sessions');
+  const savedSelections = [];
+  await mountNativeRuntime(ctx, { cwd: root.path, sessions, defaultPreset: 'standard', adapter, savedSelections });
+  const makeWorkspace = (id, path) => ({
+    id, path, sessionIds: [],
+    async attachSession(id) { if (!this.sessionIds.includes(id)) this.sessionIds.push(id); },
+  });
+  const workspace = makeWorkspace('linked-workspace', root.path);
+  const workspaces = [workspace];
+  ctx.provide('workspaceRegistry', {
+    list: () => workspaces,
+    get: id => workspaces.find(item => item.id === id),
+    archivedSessionIds: [],
+  });
+  const api = new ApiSessionAgentController(ctx);
+  const commands = new SessionCommandController(ctx, api, root.path);
+  await commands.initialize();
+  const owner = await ctx.plugin({
+    inject: ['agentDefaultModel', 'agents', 'llm', 'sessions', 'sessionQuery', 'workspaceRegistry'],
+    apply(child) {
+      const native = new SessionCommandController(child, new ApiSessionAgentController(child), root.path);
+      ctx.provide('sessionController', {
+        create: native.create.bind(native),
+        selectModel: native.selectModel.bind(native),
+      });
+    },
+  });
+  const home = join(root.path, 'home');
+  const stateDir = join(root.path, 'state');
+  await mkdir(home);
+  const fixture = fileURLToPath(new URL('../unified-mock-agent.ts', import.meta.url));
+  await ctx.plugin(MainChatAcp, {
+    ownerIdentity: { userId: 'fixture', device: 'fixture' },
+    workspaceRoot: join(root.path, 'workspaces'),
+    stateDir,
+    publishFlushMs: 0,
+    engines: {
+      copilot: { home, executable: process.execPath, args: [fixture] },
+      agy: { home, executable: process.execPath, args: [fixture, '--agy'] },
+    },
+  });
+  const acp = ctx.externalAgents;
+  assert(acp, 'ACP Host must activate');
+  const inheritedMarkers = events => events.filter(event =>
+    event.type === 'session/end-seed' && event.data?.inherited === true);
+  const { sessionId: sourceId } = await commands.create({ workspaceId: workspace.id });
+  await send(ctx.agents.get(sourceId), 'native history');
+  const { sessionId: middleId } = await commands.selectModel({ sessionId: sourceId, provider: 'acp:copilot', model: 'claude-live' });
+  const middle = ctx.agents.get(middleId);
+  await acp.warmups.get(middleId);
+  const middleMeta = ctx.sessionQuery.getListMetadata(middle.session);
+  assert.equal(middleMeta.relayFromSessionId, sourceId);
+  assert.equal(typeof middleMeta.relayAt, 'number');
+  assert.equal(inheritedMarkers(middle.session.snapshotEvents()).length, 1);
+  await send(middle, 'acp middle turn');
+  const { sessionId: targetId } = await commands.selectModel({ sessionId: middleId, provider: 'acp:agy', model: 'gemini-live' });
+  const target = ctx.agents.get(targetId);
+  await acp.warmups.get(targetId);
+  const targetMeta = ctx.sessionQuery.getListMetadata(target.session);
+  assert.equal(targetMeta.relayFromSessionId, middleId);
+  assert.equal(typeof targetMeta.relayAt, 'number');
+  const events = target.session.snapshotEvents();
+  const markers = inheritedMarkers(events);
+  assert.equal(markers.length, 1, 'the copied ancestor boundary does not travel');
+  assert.equal(Number(markers[0].seq), Number(target.session.inheritedEventCount));
+  assert(events.some(event => event.type === 'user/message' && messageText(event.data).includes('native history')));
+  assert(events.some(event => event.type === 'user/message' && messageText(event.data).includes('acp middle turn')));
+  const prefix = events.slice(0, Number(target.session.inheritedEventCount));
+  assert(!prefix.some(event => event.type === 'plugin:acp/' || event.type.startsWith('execution/') || event.type === 'model/selection'));
+  await owner.dispose();
+});

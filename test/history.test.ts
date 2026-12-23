@@ -134,3 +134,20 @@ test('an orphaned shadow price cannot attach to the next surviving replacement',
   assert.deepEqual(events.map(e => e.type), ['user/message', 'assistant/message', 'user/message']);
   assert.deepEqual(events[2]?.surfaceOp, { op: 'replace', startSeq: 1, endSeq: 1 });
 });
+
+test('a source seed boundary does not travel into the next seed', () => {
+  const source = [
+    event(0, 'turn/start'),
+    event(1, 'user/message', { surfaceOp: 'append' }),
+    event(2, 'session/end-seed', { data: { inherited: true } }),
+    event(3, 'turn/end'),
+    event(4, 'session/end-seed', { data: {} }),
+    event(5, 'user/message', { surfaceOp: 'append' }),
+    event(6, 'turn/start', { data: { turn: 2 } }),
+  ];
+  const { events, inherited } = transplantEvents(source);
+  assert.deepEqual(events.map(e => e.type), ['turn/start', 'user/message', 'turn/end', 'user/message', 'turn/start']);
+  assert.ok(!events.some(e => e.type === 'session/end-seed'));
+  assert.equal(inherited, 5);
+  assert.deepEqual(events.map(e => e.seq), [0, 1, 2, 3, 4]);
+});

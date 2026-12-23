@@ -930,6 +930,19 @@ test('a live ACP binding sends inherited history to the manager on its first tur
   assert.equal(h.calls.filter(call => call.text).at(-1).options.continuation, undefined);
   h.terminal(); await h.driver.whenIdle();
 });
+test('forked closers from a seed cut do not count as an ACP engine turn', async () => {
+  const h = harness({ state: 'idle' });
+  h.events.push({ type: 'turn/start', data: { turn: 1 } });
+  h.events.push({ type: 'user/message', data: message('source prompt') });
+  const inherited = h.events.length;
+  // The source's open turn was closed by the fork seed after the inherited cut.
+  h.events.push({ type: 'turn/end', data: { turn: 1, reason: { kind: 'forked' } } });
+  Object.assign(h.session, { header: { isSeeded: true }, ownEvents: () => h.events.slice(inherited) });
+  h.driver.model.select({ execution: 'acp', provider: 'acp:copilot', model: 'claude-real' });
+  h.driver.followup(message('first ACP prompt')); await checkpoint();
+  assert.match(h.calls.find(call => call.text).options.continuation, /source prompt/);
+  h.terminal(); await h.driver.whenIdle();
+});
 test('a recovered binding hands a bounded handoff digest to the first prompt', async () => {
   const h = harness({ state: 'suspended' });
   // Prior visible history, as a recovered Session log carries it.

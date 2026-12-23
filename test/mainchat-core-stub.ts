@@ -7,7 +7,7 @@ export const agentEvents=()=>({emit(){}});
 let pluginRecordFailure=null;
 export const failPluginRecords=error=>{pluginRecordFailure=error;};
 export const appendPluginRecord=(session,type,data)=>{if(pluginRecordFailure)throw pluginRecordFailure;return session.append(type,data);};
-export const buildForkSeed=(events,lastSeq)=>[...events,{type:'session/end-seed',seq:lastSeq+1,time:Date.now(),data:{}}];
+export const buildForkSeed=(events,lastSeq)=>[...events,{type:'session/end-seed',seq:lastSeq+1,time:Date.now(),data:{inherited:true}}];
 export class AssistantStreamAccumulator {
   declare chunks: Array<Record<string, unknown>>;
   constructor() { this.chunks = []; }

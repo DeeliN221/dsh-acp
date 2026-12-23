@@ -504,6 +504,8 @@ export class MainChatAcp extends Service {
   declare efforts: Map<EngineName, string[]>;
   declare engineCapabilities: Map<EngineName, unknown>;
   declare warmups: Map<string, Promise<void>>;
+  /** One in-flight deferred handoff per source Session: concurrent prompts share its target. */
+  declare handoffs: Map<string, Promise<{ agent: HostAgent; sessionId: string } | undefined>>;
   declare publishFlushMs: number;
   declare permissionState: { stateOf(session: HostSession): PermissionKnobs };
   declare manager: UnifiedManager & Partial<Pick<DaemonManagerClient, 'persistentDaemon' | 'activeTurns' | 'replayTurn' | 'ackTurn' | 'reloadPolicy' | 'setMcpServers'>>;
@@ -521,6 +523,7 @@ export class MainChatAcp extends Service {
     this.modelPolicy = resolveModelPolicy(config, { log: (message) => this.host.logger.error(message) });
     this.listeners = new Map(); this.bindings = new Map(); this.releasing = new Set(); this.handles = new Map(); this.nativeBridges = new Map(); this.workerDisposer = undefined; this.probes = new Map(); this.catalogWork = null;
     this.warmups = new Map();
+    this.handoffs = new Map();
     this.reattaching = new Set();
     // 模型目录缓存：轮询只读缓存，只有缓存过期（或显式刷新）才重读 ACP 探测。
     this.catalogTtlMs = Number(config?.catalogTtlMs ?? 0);
@@ -1179,17 +1182,20 @@ export class MainChatAcp extends Service {
   /** Copy visible history when the destination is another ACP session. */
   private inheritedSeed(agent: HostAgent): {
     isSeeded: boolean;
+    enumerable: boolean;
     length: number;
     seed: SessionEvent[];
     setupEvents: Array<{ type: string; data: unknown }>;
   } {
-    const { events } = transplantEvents(agent.session.snapshotEvents?.() ?? []);
+    const snapshot = typeof agent.session.snapshotEvents === 'function' ? agent.session.snapshotEvents() : undefined;
+    const { events } = transplantEvents(snapshot ?? []);
     if (!hasConversationHistory(events)) {
-      return { isSeeded: false, length: 0, seed: [], setupEvents: extractSetupEvents(events) };
+      return { isSeeded: false, enumerable: snapshot !== undefined, length: 0, seed: [], setupEvents: extractSetupEvents(events) };
     }
     const length = events.length;
     return {
       isSeeded: true,
+      enumerable: true,
       length,
       seed: buildForkSeed(events, (length - 1) as unknown as Parameters<typeof buildForkSeed>[1]),
       setupEvents: [],
@@ -1350,7 +1356,10 @@ export class MainChatAcp extends Service {
       return undefined;
     }
     try { await registry.unarchiveSession(source); }
-    catch (error) { await this.recordFailure('select:native:unarchive-source', error); }
+    catch (error) {
+      await this.recordFailure('select:native:unarchive-source', error);
+      return undefined;
+    }
     const prevBinding = this.bindings.get(agent.id);
     if (prevBinding) {
       void this.manager.suspendSession({ ...this.identity, id: prevBinding.id }, 'switched_to_native').catch(() => {});
@@ -1407,15 +1416,17 @@ export class MainChatAcp extends Service {
       if (prevBinding) {
         void this.manager.suspendSession({ ...this.identity, id: prevBinding.id }, 'switched_to_native').catch(() => {});
       }
+      await this.flushPublishedSession();
       // Leaving an unprompted ACP Session would strand an empty conversation in
       // the sidebar: the native continuation is where the user lands, and an
       // empty log carries nothing a later resume could read. A Host without the
-      // event snapshot cannot prove that, so its source always stays.
+      // event snapshot cannot prove that, so its source always stays. The
+      // archive runs only after the continuation is published, so a failed
+      // switch never hides the only conversation.
       if (notice === undefined && typeof agent.session.snapshotEvents === 'function') {
         try { await this.host.workspaceRegistry.archiveSession?.(agent.id); }
         catch (error) { await this.recordFailure('continue-on-native:archive-source', error); }
       }
-      await this.flushPublishedSession();
       return { selected, sessionId };
     } catch (error) {
       if (targetSessionId && this.host.agents.get(targetSessionId)) {
@@ -1524,7 +1535,7 @@ export class MainChatAcp extends Service {
             const updated = await this.manager.setDeferredModel({ ...this.identity, id: current.id, modelId: request.model, displayName });
             Object.assign(current, updated);
             const selected: ModelSelection = { execution: 'acp', provider: request.provider, model: updated.modelId, displayName: updated.displayName };
-            agent.session.append('execution/model-confirmed', selected);
+            this.confirmAcpSelection(agent, selected);
             this.scheduleWarmup(agent.id, current, request.model);
             return { selected: selected as unknown as Record<string, unknown> };
           }
@@ -1539,7 +1550,7 @@ export class MainChatAcp extends Service {
           // fails the whole operation when the model itself did not change.
           if (request.reasoningEffort !== undefined && effort === undefined && confirmed.modelId === previousModel) throw new Error(`Reasoning effort "${request.reasoningEffort}" was not applied by this engine`);
           const selected: ModelSelection = { execution: 'acp', provider: request.provider, model: confirmed.modelId, displayName: confirmed.displayName, ...(effort === undefined ? {} : { reasoningEffort: effort }) };
-          agent.session.append('execution/model-confirmed', selected);
+          this.confirmAcpSelection(agent, selected);
           return { selected: selected as unknown as Record<string, unknown> };
         } catch (error) {
           await this.recordFailure('select:' + engine + ':' + stage, error);
@@ -1652,6 +1663,7 @@ export class MainChatAcp extends Service {
         ...(initialEffort === undefined ? {} : { reasoningEffort: initialEffort }),
       };
       const presetId = await this.resolveEnginePreset(agent);
+      stage = 'create-host-session';
       created = await this.host.agents.create({
         sessionId,
         meta: inherited.isSeeded ? { cwd, parentSession: agent.id, isSeeded: true } : { cwd, isSeeded: false },
@@ -1687,9 +1699,6 @@ export class MainChatAcp extends Service {
       stage = 'attach-workspace';
       const workspace = this.host.workspaceRegistry.list().find((w) => w.sessionIds.includes(agent.id));
       if (workspace) await workspace.attachSession(sessionId);
-      if (!inherited.isSeeded && typeof this.host.workspaceRegistry.archiveSession === 'function') {
-        void this.host.workspaceRegistry.archiveSession(agent.id).catch(() => {});
-      }
       // Suspend the previous ACP session's CLI in background (keeps it resumable without leaking idle CLIs).
       const prevBinding = this.bindings.get(agent.id);
       if (prevBinding) {
@@ -1698,6 +1707,12 @@ export class MainChatAcp extends Service {
       // Warm the new CLI asynchronously in the background without blocking this RPC.
       this.scheduleWarmup(sessionId, binding, request.model, request.reasoningEffort);
       await this.flushPublishedSession();
+      // Only a source whose log we could enumerate and that holds no visible
+      // history is an empty conversation worth discarding. An older Host without
+      // the snapshot cannot prove that, so its source stays.
+      if (inherited.enumerable && !inherited.isSeeded && typeof this.host.workspaceRegistry.archiveSession === 'function') {
+        void this.host.workspaceRegistry.archiveSession(agent.id).catch(() => {});
+      }
       return { selected: selected as unknown as Record<string, unknown>, sessionId };
     } catch (error) {
       const cleanup: Promise<unknown>[] = [];
@@ -1708,6 +1723,14 @@ export class MainChatAcp extends Service {
       this.handles.delete(sessionId);
       this.bindings.delete(sessionId);
       this.listeners.delete(sessionId);
+      // The replacement Session may already be published with copied history
+      // and its relay record, even when Host creation itself failed after
+      // storing it. A failed switch must not leave it visible beside the source
+      // as a second conversation, so archive whatever it created.
+      if (created || stage === 'create-host-session') {
+        try { await this.host.workspaceRegistry.archiveSession?.(sessionId); }
+        catch (archiveError) { await this.recordFailure('select:' + engine + ':archive', archiveError); }
+      }
       await this.recordFailure('select:' + engine + ':' + stage, error);
       if (isAcpSelectionFailure(error)) throw error;
       // The engine Session never became usable. First-party copy only (raw detail
@@ -1758,6 +1781,44 @@ export class MainChatAcp extends Service {
     const binding = this.bindings.get(agent.id);
     // Without a binding the Session cannot prove a different engine; leave it be.
     return binding === undefined || binding.engine === engine ? undefined : { engine, selection };
+  }
+
+  /**
+   * Confirm an ACP selection inside its own engine and retire a pending
+   * cross-engine choice.
+   *
+   * The Host projection clears a pending `model/selection` only when a
+   * confirmation matches the same route. Switching back to the engine a
+   * Session already runs is still a confirmation, so the stale pending route
+   * would otherwise schedule a switch on the next prompt despite the choice
+   * having been cancelled. Recording the confirmed route as a new selection
+   * retires it.
+   *
+   * @param agent - ACP Session whose model was confirmed.
+   * @param selected - the confirmed engine selection.
+   */
+  private confirmAcpSelection(agent: HostAgent, selected: ModelSelection): void {
+    const view = this.selectionView(agent);
+    const lastUsed = view?.lastUsed ?? null;
+    const pending = view?.next as {
+      readonly execution?: string;
+      readonly provider?: string;
+      readonly model?: string | null;
+      readonly reasoningEffort?: string;
+    } | null | undefined;
+    const sameRoute = (left: { readonly execution?: string; readonly provider?: string; readonly model?: string | null; readonly reasoningEffort?: string } | null, right: { readonly execution?: string; readonly provider?: string; readonly model?: string | null; readonly reasoningEffort?: string } | null): boolean =>
+      left !== null && right !== null
+      && (left.execution ?? 'llm') === (right.execution ?? 'llm')
+      && left.provider === right.provider
+      && left.model === right.model
+      && left.reasoningEffort === right.reasoningEffort;
+    // A pending cross-engine choice would otherwise survive this confirmation
+    // because the confirmation names the engine this Session already runs.
+    // Recording the confirmed route first lets the confirmation retire it.
+    if (pending !== null && pending !== undefined && !sameRoute(pending, lastUsed)) {
+      agent.session.append('model/selection', { ...selected });
+    }
+    agent.session.append('execution/model-confirmed', selected);
   }
 
   /**
@@ -1820,6 +1881,30 @@ export class MainChatAcp extends Service {
    *   Session already runs the effective selection.
    */
   async handoffPrompt(
+    agent: HostAgent,
+    request: { readonly content: ReadonlyArray<{ readonly type?: unknown; readonly [key: string]: unknown }> },
+  ): Promise<{ agent: HostAgent; sessionId: string } | undefined> {
+    // Two prompts racing on the same source would each see the pending choice
+    // and open its own replacement Session. One materialization owns the source
+    // and both prompts run in the same target.
+    const active = this.handoffs.get(agent.id);
+    if (active !== undefined) {
+      if (request.content.some(part => part.type !== 'text')) {
+        const pending = this.selectionView(agent)?.next as { readonly provider?: string; readonly model?: string | null } | null | undefined;
+        throw acpSelectionFailure(AcpSelectionCode.attachmentBlocked,
+          '切换引擎后的第一条消息不能携带附件：请先移除附件再发送，或选回原来的引擎。',
+          { provider: pending?.provider ?? '', model: pending?.model ?? '', sessionId: agent.id });
+      }
+      return active;
+    }
+    const work = this.materializeHandoff(agent, request);
+    this.handoffs.set(agent.id, work);
+    try { return await work; }
+    finally { if (this.handoffs.get(agent.id) === work) this.handoffs.delete(agent.id); }
+  }
+
+  /** Materialize one deferred cross-engine choice for the prompt that needs it. */
+  private async materializeHandoff(
     agent: HostAgent,
     request: { readonly content: ReadonlyArray<{ readonly type?: unknown; readonly [key: string]: unknown }> },
   ): Promise<{ agent: HostAgent; sessionId: string } | undefined> {

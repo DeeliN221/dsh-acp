@@ -72,7 +72,12 @@ function isEngineBound(type: string): boolean {
     || type === 'request/header'
     || type === 'request/context'
     || type === 'llm/retry'
-    || type === 'llm/retry-started';
+    || type === 'llm/retry-started'
+    // A source Session's own inherited or resume boundary describes where that
+    // log was cut, not visible history. The new Session writes its own marker
+    // through the fork seed, so copying an ancestor marker would leave a stale
+    // boundary inside the inherited prefix.
+    || type === 'session/end-seed';
 }
 
 interface ShadowedSpan {
@@ -175,8 +180,10 @@ function remap(event: SessionEvent, seq: number, position: Map<number, number>):
  *
  * Sequence numbers are renumbered contiguously from zero (the source prefix is
  * copied anyway, and fork validation requires a contiguous log). Surface
- * events are preserved in order; only engine-bound records are dropped, and so
- * is a record whose cross-event reference names a record that did not travel.
+ * events are preserved in order; only engine-bound records and the source's
+ * own seed boundary markers are dropped, and so is a record whose cross-event
+ * reference names a record that did not travel. The receiving Session's fork
+ * seed supplies its single inherited boundary at the new cut.
  * References are rewritten only once the surviving set stops changing: a pass
  * that rewrote them while still dropping records would leave a reference
  * pointing at a position that a later pass vacates.
