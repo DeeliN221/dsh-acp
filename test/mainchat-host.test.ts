@@ -241,6 +241,23 @@ test('catalog labels describe subscriptions and truthfully disclose new-dialog s
   const {sessionId}=await h.select(); assert.notEqual(sessionId,h.native.id);
   assert(h.agents.has(sessionId)); assert(h.native.id==='native');
 });
+test('catalog exposes each subscription engine reasoning tiers to the picker', async t => {
+  const h = await setup(t), catalog = await h.host.catalog();
+  for (const group of catalog.groups) {
+    assert.ok(group.models.length > 0);
+    for (const model of group.models) {
+      assert.deepEqual(model.reasoning?.efforts.map(tier => tier.id), ['low', 'medium', 'high', 'xhigh']);
+      assert.equal(model.reasoning?.defaultEffort, 'medium');
+    }
+  }
+});
+
+test('a subscription without a reasoning option advertises no reasoning tiers', async t => {
+  const h = await setup(t, { noEffort: true }), catalog = await h.host.catalog();
+  assert.ok(catalog.groups.length > 0);
+  for (const group of catalog.groups) for (const model of group.models) assert.equal(model.reasoning, undefined);
+});
+
 for(const scenario of ['auth','missing'])test(scenario+' catalog failure uses actionable subscription copy',async t=>{
  const h=await setup(t,{[scenario]:true}),catalog=await h.host.catalog();
  for(const failure of catalog.failures){assert.doesNotMatch(failure.message,/CLI|Host|ACP|ENOENT|spawn/);assert.match(failure.message,scenario==='auth'?/需要登录|待登录/:/订阅暂时不可用|连接暂时中断/);}
@@ -389,6 +406,26 @@ test('a deferred engine choice opens no Session before the first prompt', async 
   assert.equal(h.createdInputs.length, 1);
   assert.equal(h.agents.get(handoff.sessionId).agent, handoff.agent, 'the returned Agent runs the prompt');
   assert.ok(h.archiveState.includes(h.native.id), 'the empty source is discarded');
+});
+
+test('a deferred engine choice keeps its reasoning tier for the first prompt', async t => {
+  const h = await setup(t, { handoff: true }); await h.host.catalog();
+  const received = await h.host.selectModel(h.native as HostAgentDouble, {
+    provider: 'acp:copilot', model: 'claude-live', reasoningEffort: 'xhigh', defer: true,
+  });
+  assert.equal(received.selected.reasoningEffort, 'xhigh');
+  const recorded = h.nativeEvents.at(-1);
+  assert.equal(recorded?.type, 'model/selection');
+  assert.equal((recorded?.data as { reasoningEffort?: string }).reasoningEffort, 'xhigh');
+  const handoff = await h.host.handoffPrompt(h.native as HostAgentDouble, { content: [{ type: 'text', text: 'hi' }] });
+  assert.ok(handoff, 'the first prompt materializes the engine');
+  const confirmed = h.agents.get(handoff.sessionId).events.filter(event => event.type === 'execution/model-confirmed').at(-1);
+  assert.equal((confirmed?.data as { reasoningEffort?: string }).reasoningEffort, 'xhigh');
+  await h.host.warmups.get(handoff.sessionId);
+  const binding = h.host.bindings.get(handoff.sessionId);
+  assert.ok(binding);
+  const view = await h.host.manager.snapshot({ ...h.host.identity, id: binding.id });
+  assert.equal(view.configOptions.find(option => option.category === 'thought_level')?.currentValue, 'xhigh');
 });
 
 test('a caller that cannot follow a Session change still opens the engine Session', async t => {

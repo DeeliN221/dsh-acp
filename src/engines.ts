@@ -32,6 +32,8 @@ export interface ConfigSelectItem {
   value?: string;
   /** Display label. */
   name?: string;
+  /** Optional description carried beside the label. */
+  description?: string | null;
   /** Nested values when this item groups them. */
   options?: readonly ConfigSelectItem[];
 }
@@ -40,6 +42,7 @@ export interface ConfigSelectItem {
 export interface ConfigSelectValue {
   value: string;
   name: string;
+  description?: string | null;
 }
 
 /** One ACP session config option this bridge exposes and rewrites. */
@@ -173,6 +176,25 @@ export function effortOption(configOptions: readonly ConfigOption[] = []): Confi
 export function effortIds(configOptions: readonly ConfigOption[] = []): string[] {
   const option = effortOption(configOptions);
   return selectOptions(option?.options ?? []).map(value => value.value);
+}
+/** One reasoning tier an engine advertises, ready for the Host model picker. */
+export interface EffortTier {
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string;
+}
+/** The reasoning tiers an engine advertises, with the engine's own labels. */
+export function effortTiers(configOptions: readonly ConfigOption[] = []): EffortTier[] {
+  return selectOptions(effortOption(configOptions)?.options ?? []).map(value => ({
+    id: value.value,
+    name: value.name || value.value,
+    ...(typeof value.description === 'string' && value.description !== '' ? { description: value.description } : {}),
+  }));
+}
+/** The engine's current reasoning tier when it names one of its advertised tiers. */
+export function currentEffort(configOptions: readonly ConfigOption[] = []): string | undefined {
+  const current = effortOption(configOptions)?.currentValue;
+  return typeof current === 'string' && effortIds(configOptions).includes(current) ? current : undefined;
 }
 /**
  * Map a DSH reasoning-effort id onto the values this engine actually offers.

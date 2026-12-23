@@ -17,7 +17,8 @@ import { UnifiedManager } from './unified-manager.ts';
 import type { Binding, HostEvent, SessionView } from './unified-manager.ts';
 import { DaemonManagerClient } from './daemon-client.ts';
 import type { DaemonActiveTurn } from './daemon-protocol.ts';
-import { effortIds, setModelPolicy, parseModelPolicyFile, activeModelPolicy, allowedModel } from './engines.ts';
+import { currentEffort, effortTiers, setModelPolicy, parseModelPolicyFile, activeModelPolicy, allowedModel } from './engines.ts';
+import type { EffortTier } from './engines.ts';
 import { createAcpDriverProvider } from './acp-driver.ts';
 import type { AcpBinding, AcpDriverDependencies, AcpFileAttachmentRef } from './acp-driver.ts';
 import { validatePromptContent } from './acp-driver.ts';
@@ -243,10 +244,17 @@ interface HostBinding extends Omit<Binding, 'cwd'> {
   acpSessionId?: string;
 }
 
+interface ModelReasoning {
+  efforts: EffortTier[];
+  defaultEffort?: string;
+}
+
 interface ModelEntry {
   id: string;
   name: string;
   description: string;
+  /** Tier options the engine advertises for its models, shown in the Host picker. */
+  reasoning?: ModelReasoning;
   /** Display tag beside the name; the Host never routes by it. */
   badge?: { text: string | Record<string, string>; tone: 'neutral' | 'info' | 'success' | 'warning' };
 }
@@ -258,12 +266,15 @@ interface CatalogFailure { id: string; name: string; message: string }
 interface CatalogResult { groups: CatalogGroup[]; failures: CatalogFailure[] }
 
 interface CatalogCache {
+  version?: number;
   groups: CatalogGroup[];
   failures: CatalogFailure[];
   fetchedAt: number;
   capabilities?: Partial<Record<EngineName, unknown>>;
   efforts?: Partial<Record<EngineName, string[]>>;
 }
+/** Bumped when the cached catalog gains fields readers must not miss. */
+const CATALOG_CACHE_VERSION = 2;
 
 interface ImageReference { attachmentId: string }
 
@@ -867,7 +878,7 @@ export class MainChatAcp extends Service {
     if (!this.catalogCacheFile) return null;
     try {
       const d = JSON.parse(readFileSync(this.catalogCacheFile, 'utf8')) as CatalogCache;
-      return d && Array.isArray(d.groups) && Number.isFinite(d.fetchedAt) ? d : null;
+      return d && d.version === CATALOG_CACHE_VERSION && Array.isArray(d.groups) && Number.isFinite(d.fetchedAt) ? d : null;
     } catch { return null; }
   }
   saveCatalogCache(result: CatalogResult): void {
@@ -875,7 +886,7 @@ export class MainChatAcp extends Service {
     for (const [engine, caps] of this.engineCapabilities) capabilities[engine] = caps;
     const efforts: Partial<Record<EngineName, string[]>> = {};
     for (const [engine, tiers] of this.efforts) efforts[engine] = tiers;
-    const d: CatalogCache = { groups: result.groups, failures: result.failures, fetchedAt: Date.now(), capabilities, efforts };
+    const d: CatalogCache = { version: CATALOG_CACHE_VERSION, groups: result.groups, failures: result.failures, fetchedAt: Date.now(), capabilities, efforts };
     this.catalogCache = d;
     if (!this.catalogCacheFile) return;
     try { writeFileSync(this.catalogCacheFile, JSON.stringify(d)); } catch { /* 缓存写入失败不影响目录 */ }
@@ -913,8 +924,14 @@ export class MainChatAcp extends Service {
           throw new Error('订阅连接已结束，请重新加载模型列表');
         }
         if (probe.initialize !== undefined) this.engineCapabilities.set(engine, probe.initialize);
-        const tiers = effortIds(probe.configOptions ?? []);
-        if (tiers.length > 0) this.efforts.set(engine, tiers);
+        const tiers = effortTiers(probe.configOptions ?? []);
+        if (tiers.length > 0) this.efforts.set(engine, tiers.map(tier => tier.id));
+        else this.efforts.delete(engine);
+        const defaultEffort = currentEffort(probe.configOptions ?? []);
+        const reasoning: ModelReasoning | undefined = tiers.length === 0 ? undefined : {
+          efforts: tiers,
+          ...(defaultEffort === undefined ? {} : { defaultEffort }),
+        };
         // Every advertised model is engine-bound: selecting it opens an ACP
         // Session instead of running it in the Session that asked. Say so on the
         // row (the IM channel renders `description` under each model) and tag it
@@ -924,6 +941,7 @@ export class MainChatAcp extends Service {
           id: m.modelId,
           name: m.name ?? m.modelId,
           description: labels[engine] + ' 订阅；切换引擎时新建会话，仅保留可见历史，新引擎不继承上下文',
+          ...(reasoning === undefined ? {} : { reasoning }),
           badge: engineBadge,
         }));
         if (!models.length) throw new Error('此订阅暂无可用模型，请检查登录与订阅状态');
@@ -1620,7 +1638,10 @@ export class MainChatAcp extends Service {
           `「${labels[engine]}/${displayName}」由 ACP 引擎执行，选中它会新建一个引擎会话；这个对话没有工作目录，无法为它建立引擎会话。请换一个有工作目录的对话，或改选本机模型。`,
           { engine, provider, model, sessionId: agent.id });
       }
-      const recorded: ModelSelection = { execution: 'acp', provider, model, displayName };
+      const recorded: ModelSelection = {
+        execution: 'acp', provider, model, displayName,
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+      };
       agent.session.append('model/selection', recorded);
       return { selected: recorded as unknown as Record<string, unknown> };
     }
