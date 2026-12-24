@@ -1002,7 +1002,13 @@ export class MainChatAcp extends Service {
       await this.manager.reloadPolicy(this.config.policyFile).catch(() => {});
     }
     const groups: CatalogGroup[] = [], failures: CatalogFailure[] = [];
-    for (const engine of ['agy', 'copilot'] as const) {
+    // Only configured engines are probed: removing an engine from the profile must
+    // also remove its catalog row, instead of falling back to the bundled defaults.
+    const configuredEngines = Object.keys(this.config.engines ?? {}).filter(
+      (engine): engine is EngineName => engine === 'agy' || engine === 'copilot',
+    );
+    const catalogEngines: readonly EngineName[] = configuredEngines.length > 0 ? configuredEngines : ['agy', 'copilot'];
+    for (const engine of catalogEngines) {
       try {
         let probe = this.probes.get(engine);
         if (!probe) {

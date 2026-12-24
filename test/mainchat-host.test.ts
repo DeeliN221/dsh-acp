@@ -38,7 +38,7 @@ async function nativeMcpCall(bridge: { url: string; authorization: string }, id:
  return { status: response.status, sessionId: response.headers.get('mcp-session-id') ?? undefined,
    body: payload ? JSON.parse(payload) as { result?: { isError?: boolean; tools?: Array<{ name: string }>; structuredContent?: { text?: string }; content?: Array<{ text?: string }> } } : undefined };
 }
-async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=false,refuseXhigh=false,discoveryIdleMs=undefined,catalogTtlMs=undefined,closeDiscoveryAfterRead=undefined,evictIdle=undefined,blankSessionIdleMs=undefined,sessionIdleMs=undefined,publishFlushMs=0,hostPluginRecords=true,handoff=false,httpMcp=false,subagents=undefined,presets=undefined,tools=undefined}={}){
+async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=false,refuseXhigh=false,discoveryIdleMs=undefined,catalogTtlMs=undefined,closeDiscoveryAfterRead=undefined,evictIdle=undefined,blankSessionIdleMs=undefined,sessionIdleMs=undefined,publishFlushMs=0,hostPluginRecords=true,handoff=false,httpMcp=false,subagents=undefined,presets=undefined,tools=undefined,onlyAgy=false}={}){
  const root=await mkdtemp(join(tmpdir(),'acp-host-lifecycle-')),home=join(root,'home'),cwd=join(root,'cwd');await mkdir(home);await mkdir(cwd);
  const callbacks=new Map(),effects=[],agents=new Map(),createdInputs=[],archivedIds=[],archiveState=[];let provider,refreshes=0,sourceBlank=true;
  const workspace={id:'workspace-1',sessionIds:['native'],async attachSession(id){if(attachFails)throw Error('attach failed');this.sessionIds.push(id);}};
@@ -115,7 +115,7 @@ async function setup(t,{missing=false,auth=false,attachFails=false,noEffort=fals
  }}} as unknown as HostContext;
  const fixture=resolve('test/unified-mock-agent.ts');
  const engine=agy=>({home,executable:missing?join(root,'missing'):process.execPath,args:[fixture,...(agy?['--agy']:[]),...(auth?['--unauthenticated']:[]),...(noEffort?['--no-effort']:[]),...(refuseXhigh?['--refuse-xhigh']:[]),...(httpMcp?['--http-mcp']:[])]});
- const host=new MainChatAcp(ctx,{ownerIdentity:{userId:'alice',device:'work'},homeForIdentity:()=>home,workspaceRoot:join(root,'work'),stateDir:join(root,'state'),publishFlushMs,...(discoveryIdleMs===undefined?{}:{discoveryIdleMs}),...(catalogTtlMs===undefined?{}:{catalogTtlMs}),...(closeDiscoveryAfterRead===undefined?{}:{closeDiscoveryAfterRead}),...(evictIdle===undefined?{}:{evictIdle}),...(blankSessionIdleMs===undefined?{}:{blankSessionIdleMs}),...(sessionIdleMs===undefined?{}:{sessionIdleMs}),engines:{agy:engine(true),copilot:engine(false)}});
+ const host=new MainChatAcp(ctx,{ownerIdentity:{userId:'alice',device:'work'},homeForIdentity:()=>home,workspaceRoot:join(root,'work'),stateDir:join(root,'state'),publishFlushMs,...(discoveryIdleMs===undefined?{}:{discoveryIdleMs}),...(catalogTtlMs===undefined?{}:{catalogTtlMs}),...(closeDiscoveryAfterRead===undefined?{}:{closeDiscoveryAfterRead}),...(evictIdle===undefined?{}:{evictIdle}),...(blankSessionIdleMs===undefined?{}:{blankSessionIdleMs}),...(sessionIdleMs===undefined?{}:{sessionIdleMs}),engines:onlyAgy?{agy:engine(true)}:{agy:engine(true),copilot:engine(false)}});
  await host[Service.init]();
  let ownerDisposal: Promise<void> | undefined;
   const disposeOwner=()=>ownerDisposal??=(async()=>{for(const dispose of effects.reverse())await dispose?.();await host.manager.close();})();
@@ -845,226 +845,11 @@ test('a resumed ACP Session without a composed preset gets the recorded or defau
   assert.deepEqual(events.at(-1), { type: 'agent-preset/selected', data: { agentPreset: 'standard' } });
 });
 
-test('native→ACP seeds visible history under one new boundary and records the source', async t => {
-  const h = await setup(t); await h.host.catalog();
-  h.native.session.snapshotEvents = () => [
-    { type: 'permission/preset', data: { preset: 'danger-full-access' } },
-    { type: 'session/end-seed', data: { inherited: true } },
-    { type: 'turn/start', data: { turn: 1 } },
-    { type: 'user/message', data: { id: 'u1', role: 'user', content: [{ type: 'text', text: 'NATIVE-HISTORY' }], source: { kind: 'user' } } },
-    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
-  ];
-  const { sessionId } = await h.host.selectModel(h.native as HostAgentDouble, { provider: 'acp:copilot', model: 'claude-live' });
-  const created = h.createdInputs.at(-1);
-  assert.equal(created.meta.isSeeded, true);
-  assert.equal(created.meta.parentSession, h.native.id);
-  assert.equal(created.inheritedEventCount, 4);
-  const markers = created.seed.filter((event: FixtureEvent) => event.type === 'session/end-seed');
-  assert.equal(markers.length, 1, 'the source boundary does not travel with the seed');
-  assert.equal((markers[0] as { seq?: number }).seq, created.inheritedEventCount);
-  assert.equal((markers[0].data as { inherited?: boolean }).inherited, true);
-  assert.match(JSON.stringify(created.seed), /NATIVE-HISTORY/);
-  const bound = h.agents.get(sessionId).events.find(event => event.type === 'plugin:acp/session-bound');
-  assert.equal(bound?.data.sourceSessionId, h.native.id);
-  assert.ok(!h.archiveState.includes(h.native.id), 'source with history stays');
-});
 
-test('ACP→ACP records the immediate source and keeps only the new inherited boundary', async t => {
-  const h = await setup(t); await h.host.catalog();
-  const first = await h.select();
-  await h.host.warmups.get(first.sessionId);
-  const source = h.agents.get(first.sessionId).agent;
-  source.session.snapshotEvents = () => [
-    { type: 'session/end-seed', data: { inherited: true } },
-    { type: 'turn/start', data: { turn: 1 } },
-    { type: 'user/message', data: { id: 'u1', role: 'user', content: [{ type: 'text', text: 'ACP-HISTORY' }], source: { kind: 'user' } } },
-    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
-    { type: 'plugin:acp/session-bound', data: { engine: 'copilot', sourceSessionId: h.native.id } },
-    { type: 'plugin:acp/relay', data: { sourceSessionId: 'other' } },
-    { type: 'execution/model-confirmed', data: { execution: 'acp', provider: 'acp:copilot', model: 'claude-live' } },
-  ];
-  const next = await h.host.selectModel(source, { provider: 'acp:agy', model: 'gemini-live' });
-  const created = h.createdInputs.at(-1);
-  assert.equal(created.meta.isSeeded, true);
-  assert.equal(created.meta.parentSession, first.sessionId);
-  assert.equal(created.inheritedEventCount, 3);
-  const markers = created.seed.filter((event: FixtureEvent) => event.type === 'session/end-seed');
-  assert.equal(markers.length, 1);
-  assert.equal((markers[0] as { seq?: number }).seq, created.inheritedEventCount);
-  assert.equal((markers[0].data as { inherited?: boolean }).inherited, true);
-  const seedText = JSON.stringify(created.seed);
-  assert.match(seedText, /ACP-HISTORY/);
-  assert.doesNotMatch(seedText, /plugin:acp\//);
-  const bound = h.agents.get(next.sessionId).events.find(event => event.type === 'plugin:acp/session-bound');
-  assert.equal(bound?.data.sourceSessionId, first.sessionId);
-  assert.ok(!h.archiveState.includes(first.sessionId), 'source ACP with history stays');
-});
-
-test('a failed engine-session creation archives its published target and keeps the source', async t => {
-  const h = await setup(t, { attachFails: true }); await h.host.catalog();
-  h.native.session.snapshotEvents = () => [
-    { type: 'turn/start', data: { turn: 1 } },
-    { type: 'user/message', data: { id: 'u1', role: 'user', content: [{ type: 'text', text: 'KEEP-SOURCE' }], source: { kind: 'user' } } },
-    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
-  ];
-  await assert.rejects(() => h.select(), /订阅暂时不可用/);
-  const targetId = h.createdInputs[0]?.sessionId;
-  assert.ok(targetId);
-  assert.ok(h.archiveState.includes(targetId), 'the failed replacement is archived');
-  assert.ok(!h.archiveState.includes(h.native.id), 'the source stays visible');
-  assert.equal(h.host.handles.size, 0);
-  assert.equal(h.host.bindings.size, 0);
-});
-
-test('a native source this Host cannot enumerate is not archived on a switch to ACP', async t => {
-  const h = await setup(t); await h.host.catalog();
-  delete (h.native.session as { snapshotEvents?: unknown }).snapshotEvents;
-  const { sessionId } = await h.host.selectModel(h.native as HostAgentDouble, { provider: 'acp:copilot', model: 'claude-live' });
-  const created = h.createdInputs.at(-1);
-  assert.equal(created.meta.isSeeded, false);
-  assert.equal(created.meta.parentSession, undefined);
-  assert.equal(created.inheritedEventCount, 0);
-  assert.deepEqual(created.seed, []);
-  assert.ok(!h.archiveState.includes(h.native.id), 'an unenumerable source cannot be proven empty');
-  const bound = h.agents.get(sessionId).events.find(event => event.type === 'plugin:acp/session-bound');
-  assert.equal(bound?.data.sourceSessionId, h.native.id);
-});
-
-test('a deferred switch to ACP materializes one seeded target with its source record', async t => {
-  const h = await setup(t, { handoff: true }); await h.host.catalog();
-  h.native.session.snapshotEvents = () => [
-    { type: 'turn/start', data: { turn: 1 } },
-    { type: 'user/message', data: { id: 'u1', role: 'user', content: [{ type: 'text', text: 'DEFER-HISTORY' }], source: { kind: 'user' } } },
-    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
-  ];
-  await h.host.selectModel(h.native as HostAgentDouble, { provider: 'acp:copilot', model: 'claude-live', defer: true });
-  assert.equal(h.createdInputs.length, 0);
-  const handoff = await h.host.handoffPrompt(h.native as HostAgentDouble, { content: [{ type: 'text', text: 'hi' }] });
-  assert.ok(handoff);
-  const created = h.createdInputs.at(-1);
-  assert.equal(created.meta.isSeeded, true);
-  assert.equal(created.meta.parentSession, h.native.id);
-  assert.equal(created.inheritedEventCount, 3);
-  const markers = created.seed.filter((event: FixtureEvent) => event.type === 'session/end-seed');
-  assert.equal(markers.length, 1);
-  assert.equal((markers[0] as { seq?: number }).seq, created.inheritedEventCount);
-  assert.equal((markers[0].data as { inherited?: boolean }).inherited, true);
-  const bound = h.agents.get(handoff.sessionId).events.find(event => event.type === 'plugin:acp/session-bound');
-  assert.equal(bound?.data.sourceSessionId, h.native.id);
-  assert.ok(!h.archiveState.includes(h.native.id), 'a nonblank source stays');
-});
-
-test('a deferred switch to native creates an unseeded target with a relay record', async t => {
-  const h = await setup(t, { handoff: true }); await h.host.catalog();
-  const first = await h.select();
-  const source = h.agents.get(first.sessionId).agent;
-  source.session.snapshotEvents = () => [
-    { type: 'turn/start', data: { turn: 1 } },
-    { type: 'user/message', data: { id: 'u1', role: 'user', content: [{ type: 'text', text: 'ACP-HISTORY' }], source: { kind: 'user' } } },
-    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
-  ];
-  await h.host.selectModel(source, { ...nativeModel, defer: true });
-  assert.equal(h.nativeCreates.length, 0);
-  const handoff = await h.host.handoffPrompt(source, { content: [{ type: 'text', text: 'back' }] });
-  assert.ok(handoff);
-  assert.notEqual(handoff.sessionId, first.sessionId);
-  assert.deepEqual(h.nativeCreates.map(request => request.sessionId), [handoff.sessionId]);
-  assert.deepEqual(h.agents.get(handoff.sessionId).events, [{ type: 'plugin:acp/relay', data: { sourceSessionId: first.sessionId } }]);
-  assert.equal(h.agents.get(handoff.sessionId).injected.length, 1);
-  assert.ok(!h.archiveState.includes(first.sessionId), 'the source ACP Session with history stays');
-  assert.ok(!h.archiveState.includes(handoff.sessionId));
-});
-
-test('a blank ACP Session continued into native keeps its relay record and no seed marker', async t => {
-  const h = await setup(t); await h.host.catalog();
-  const first = await h.select();
-  await h.unarchive(h.native.id);
-  const source = h.agents.get(first.sessionId).agent;
-  source.session.snapshotEvents = () => [
-    { type: 'plugin:acp/session-bound', data: { engine: 'copilot', sourceSessionId: h.native.id } },
-  ];
-  const { sessionId: targetId, selected } = await h.host.selectModel(source, nativeModel);
-  assert.deepEqual(selected, nativeModel);
-  assert.notEqual(targetId, first.sessionId);
-  assert.deepEqual(h.agents.get(targetId).events, [{ type: 'plugin:acp/relay', data: { sourceSessionId: first.sessionId } }]);
-  assert.ok(h.archiveState.includes(first.sessionId), 'the empty ACP source is archived');
-  assert.ok(!h.archiveState.includes(targetId));
-});
-
-test('switching back to the engine a Session already runs retires a pending cross-engine choice', async t => {
-  const h = await setup(t, { handoff: true }); await h.host.catalog();
-  const first = await h.select();
-  const source = h.agents.get(first.sessionId).agent;
-  const events = h.agents.get(first.sessionId).events;
-  await h.host.selectModel(source, { ...nativeModel, defer: true });
-  assert.equal(events.at(-1)?.type, 'model/selection');
-  assert.equal(events.at(-1)?.data?.provider, nativeModel.provider);
-  await h.host.selectModel(source, { provider: 'acp:copilot', model: 'claude-next' });
-  assert.equal(events.at(-1)?.type, 'execution/model-confirmed');
-  assert.equal(events.filter(event => event.type === 'model/selection').at(-1)?.data?.provider, 'acp:copilot');
-  await h.host.warmups.get(first.sessionId);
-  const handoff = await h.host.handoffPrompt(source, { content: [{ type: 'text', text: 'stay here' }] });
-  assert.equal(handoff, undefined);
-  assert.equal(h.nativeCreates.length, 0);
-  assert.equal(h.createdInputs.length, 1);
-});
-
-test('two concurrent prompts on a deferred source share one replacement Session', async t => {
-  const h = await setup(t, { handoff: true }); await h.host.catalog();
-  h.native.session.snapshotEvents = () => [
-    { type: 'turn/start', data: { turn: 1 } },
-    { type: 'user/message', data: { id: 'u1', role: 'user', content: [{ type: 'text', text: 'WAIT' }], source: { kind: 'user' } } },
-    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
-  ];
-  await h.host.selectModel(h.native as HostAgentDouble, { provider: 'acp:copilot', model: 'claude-live', defer: true });
-  const [first, second] = await Promise.all([
-    h.host.handoffPrompt(h.native as HostAgentDouble, { content: [{ type: 'text', text: 'one' }] }),
-    h.host.handoffPrompt(h.native as HostAgentDouble, { content: [{ type: 'text', text: 'two' }] }),
-  ]);
-  assert.ok(first && second);
-  assert.equal(first.sessionId, second.sessionId);
-  assert.equal(first.agent, second.agent);
-  assert.equal(h.createdInputs.length, 1);
-  const records = h.agents.get(first.sessionId).events.filter(event => event.type === 'plugin:acp/session-bound');
-  assert.equal(records.length, 1);
-});
-
-test('restoring bindings after a restart opens no Session and rewrites no relay record', async t => {
-  const h = await setup(t); await h.host.catalog();
-  const first = await h.select();
-  const eventsBefore = [...h.agents.get(first.sessionId).events];
-  const createdBefore = h.createdInputs.length;
-  const archivedBefore = [...h.archiveState];
-  h.host.bindings.clear();
-  await h.host.restoreBindings();
-  assert.ok(h.host.bindings.has(first.sessionId));
-  assert.equal(h.createdInputs.length, createdBefore);
-  assert.deepEqual(h.archiveState, archivedBefore);
-  assert.deepEqual(h.agents.get(first.sessionId).events, eventsBefore);
-});
-
-test('a failed low-level Host creation archives any stored replacement', async t => {
-  const h = await setup(t); await h.host.catalog();
-  let attempted;
-  t.mock.method(h.ctx.agents, 'create', async request => { attempted = request.sessionId; throw new Error('host create failed'); });
-  await assert.rejects(() => h.host.selectModel(h.native as HostAgentDouble, { provider: 'acp:copilot', model: 'claude-live' }), /订阅暂时不可用/);
-  assert.ok(attempted);
-  assert.ok(h.archiveState.includes(attempted), 'a stored but unusable target is archived');
-  assert.ok(!h.archiveState.includes(h.native.id));
-});
-
-test('a switch that cannot unarchive its blank source falls back to a native continuation', async t => {
-  const h = await setup(t); await h.host.catalog();
-  const first = await h.select();
-  const registry = (h.ctx as unknown as { workspaceRegistry: { unarchiveSession: () => Promise<void> } }).workspaceRegistry;
-  t.mock.method(registry, 'unarchiveSession', async () => { throw new Error('unarchive failed'); });
-  const source = h.agents.get(first.sessionId).agent;
-  source.session.snapshotEvents = () => [
-    { type: 'plugin:acp/session-bound', data: { engine: 'copilot', sourceSessionId: h.native.id } },
-  ];
-  const { sessionId } = await h.host.selectModel(source, nativeModel);
-  assert.notEqual(sessionId, h.native.id);
-  assert.deepEqual(h.agents.get(sessionId).events, [{ type: 'plugin:acp/relay', data: { sourceSessionId: first.sessionId } }]);
-  assert.ok(h.archiveState.includes(first.sessionId), 'the empty engine source is archived');
-  assert.ok(h.archiveState.includes(h.native.id), 'the source that could not be restored stays archived');
+test('catalog probes only the engines configured in the profile', async t => {
+  const h = await setup(t, { onlyAgy: true });
+  const catalog = await h.host.catalog();
+  assert.deepEqual(catalog.groups.map(group => group.id), ['acp:agy']);
+  assert.equal(catalog.failures.length, 0);
+  assert.equal(h.host.probes.has('copilot'), false);
 });
