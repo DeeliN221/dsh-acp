@@ -460,6 +460,7 @@ export interface AcpRuntimeFacilities {
 export interface AcpDriverDependencies {
   readonly manager: AcpManagerFacade;
   readonly persistentDaemon?: boolean;
+  readonly isArchived?: (id: string) => boolean;
   readonly lookupBinding: (id: string) => AcpBinding | undefined;
   readonly permissionKnobs?: (session: AcpSessionPort) => AcpPermissionKnobs | undefined;
   readonly releaseBinding?: (binding: AcpBinding) => Promise<unknown> | unknown;
@@ -1156,7 +1157,6 @@ export class AcpAgentDriver {
     this.lastTurn = input.lastTurn; this.phase = 'idle'; this.activityDone = Promise.resolve(); this.revision = 0;
     this.steerRequest = null; this.turnMessage = null; this.turnHadTool = false;
     this.binding = dependencies.lookupBinding(input.id);
-    this.readonly = !this.binding || this.binding.readonly || this.binding.state === 'archived';
     // A recovered binding ('suspended') or a dead process ('disconnected') needs
     // `session/load`, or a visible-history preamble when the engine starts fresh.
     this.staleResume = this.bindingIsStale();
@@ -1179,6 +1179,11 @@ export class AcpAgentDriver {
         this.session.append('execution/model-confirmed', confirmed);
       },
     };
+  }
+  // The workspace can unarchive a session without replacing its cached driver.
+  get readonly(): boolean {
+    return !this.binding || this.binding.readonly === true || this.binding.state === 'archived'
+      || this.dependencies.isArchived?.(this.id) === true;
   }
   get status(): AgentStatus { return this.phase === 'running' ? 'running' : 'idle'; }
   /** Whether turns are owned by an out-of-process daemon that survives DSH restarts. */
@@ -2111,14 +2116,6 @@ export class AcpAgentDriver {
     });
     return true;
   }
-}
-
-/**
- * Durable flags this driver exposes on its own instance surface. `readonly` is
- * a keyword, so the merged interface names it with a quoted member.
- */
-export interface AcpAgentDriver {
-  'readonly': boolean;
 }
 
 /** The `current`/`select` pair the Host reads and calls on this Agent. */

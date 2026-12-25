@@ -621,6 +621,7 @@ export class MainChatAcp extends Service {
     const provider = createAcpDriverProvider({
       manager: this.manager,
       persistentDaemon: Boolean(this.config.daemonSocket),
+      isArchived: (id: string) => this.isArchived(id),
       lookupBinding: (id: string) => this.bindings.get(id),
       permissionKnobs: (session: HostSession) => this.permissionState.stateOf(session),
       releaseBinding: (binding: Binding) => this.releaseBinding(binding),
@@ -860,22 +861,18 @@ export class MainChatAcp extends Service {
     await bridge.dispose();
   }
 
-  /**
-   * Re-attach Host handles to every persisted engine binding.
-   *
-   * Archiving is the one explicit end of a conversation: those sessions stay
-   * out of the map and therefore stay read-only in the UI. Everything else gets
-   * its handle back, because the engine session can be reopened.
-   */
+  isArchived(id: string): boolean {
+    return this.host.workspaceRegistry?.archivedSessionIds?.includes(id) === true;
+  }
+  // Keep the identity even while archived. Unarchive changes the registry without
+  // notifying the driver, and restoring this mapping does not start a CLI.
   async restoreBindings(): Promise<void> {
-    const archived = new Set(this.host.workspaceRegistry?.archivedSessionIds ?? []);
     let handles;
     try { handles = await this.manager.durableHandles({ userId: this.identity.userId, device: this.identity.device }); }
     catch (error) { await this.recordFailure('restore-bindings', error); return; }
     for (const handle of handles) {
       if (!handle || typeof handle.dshSessionId !== 'string' || !handle.dshSessionId) continue;
       if (handle.dshSessionId.startsWith('acp-worker-')) continue;
-      if (archived.has(handle.dshSessionId)) continue;
       if (handle.initialize !== undefined && (handle.engine === 'agy' || handle.engine === 'copilot')) {
         this.engineCapabilities.set(handle.engine, handle.initialize);
       }
@@ -923,14 +920,13 @@ export class MainChatAcp extends Service {
     }
   }
   async releaseBinding(binding: Binding): Promise<void> {
-    if (this.bindings.get(binding.dshSessionId)?.id !== binding.id) return;
+    const current = this.bindings.get(binding.dshSessionId);
+    if (!current || current.id !== binding.id) return;
     this.releasing.add(binding.dshSessionId);
     try {
-      // Dispose every live handle, but only archiving drops the durable mapping:
-      // a host restart or any other disposal must not turn the session read-only.
       this.handles.delete(binding.dshSessionId);
       this.listeners.delete(binding.dshSessionId);
-      if (new Set(this.host.workspaceRegistry?.archivedSessionIds ?? []).has(binding.dshSessionId)) this.bindings.delete(binding.dshSessionId);
+      if (current.state !== 'archived') current.state = 'disconnected';
       await this.manager.closeSession({ ...this.identity, id: binding.id });
     } finally {
       try { await this.disposeNativeBridge(binding.dshSessionId); }
@@ -1113,6 +1109,7 @@ export class MainChatAcp extends Service {
   validatePrompt(agent: HostAgent, request: { content: readonly unknown[] }): void {
     if (this.host.agents.executionOf(agent.session) !== 'acp') return;
     const binding = this.bindings.get(agent.id);
+    if (this.isArchived(agent.id)) throw new Error('请先取消归档再继续对话。');
     if (!binding) throw new Error('此对话已结束连接，历史记录仍保留，请新建对话继续');
     // Text and image content are accepted. `steer` is accepted too: the driver
     // cancels the active subscription turn and resends the interruption merged
@@ -1155,14 +1152,14 @@ export class MainChatAcp extends Service {
     let work: Promise<void> | undefined;
     work = (async () => {
       try {
-        if (this.releasing.has(sessionId) || this.bindings.get(sessionId) !== binding) return;
+        if (this.isArchived(sessionId) || this.releasing.has(sessionId) || this.bindings.get(sessionId) !== binding) return;
         const snapshot = await this.manager.warm({
           ...this.identity,
           id: binding.id,
           modelId,
           ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
         });
-        if (this.releasing.has(sessionId) || this.bindings.get(sessionId) !== binding) return;
+        if (this.isArchived(sessionId) || this.releasing.has(sessionId) || this.bindings.get(sessionId) !== binding) return;
         Object.assign(binding, snapshot);
         if (snapshot.initialize !== undefined && (binding.engine === 'agy' || binding.engine === 'copilot')) {
           this.engineCapabilities.set(binding.engine, snapshot.initialize);
@@ -1510,6 +1507,7 @@ export class MainChatAcp extends Service {
     catch (error) { await this.recordFailure('apply-effort', error); return undefined; }
   }
   async selectModel(agent: HostAgent, request: { provider: string; model: string; reasoningEffort?: string; defer?: boolean }): Promise<{ selected?: Record<string, unknown>; sessionId?: string }> {
+    if (this.bindings.has(agent.id) && this.isArchived(agent.id)) throw new Error('请先取消归档再切换模型。');
     if (agent.status !== 'idle') {
       throw acpSelectionFailure(AcpSelectionCode.busy,
         '当前对话正在回答上一个问题：等这一回合结束，或先停止，再切换模型。',

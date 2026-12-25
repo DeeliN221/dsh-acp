@@ -207,7 +207,7 @@ test('archive and owner dispose release exact CLI slots while discovery retains 
  assert.equal(h.host.handles.size,7);
  const untouched=h.host.bindings.get(ids[1]);
  await h.callbacks.get('workspace/session-archived')({sessionId:'foreign'});assert.equal(h.host.handles.size,7);
- await h.archive(ids[0]);assert(!h.host.bindings.has(ids[0]));assert(!h.host.handles.has(ids[0]));
+ await h.archive(ids[0]);assert.equal(h.host.bindings.get(ids[0]).state,'disconnected');assert(!h.host.handles.has(ids[0]));
  assert.equal(h.host.bindings.get(ids[1]),untouched);assert.equal((await h.host.manager.snapshot({...h.host.identity,id:probe.id})).state,'idle');
  // Even when more than maxSessions conversations are opened, LRU idle eviction
  // reclaims old idle CLIs instead of failing new switches, while keeping discovery alive.
@@ -217,7 +217,41 @@ test('archive and owner dispose release exact CLI slots while discovery retains 
  // Archiving a restored binding whose handle is absent from `handles` still releases it.
  h.host.handles.delete(ids[1]);
  await h.archive(ids[1]);
- assert(!h.host.bindings.has(ids[1]),'post-restart archived binding must be removed');
+ assert.equal(h.host.bindings.get(ids[1]).state,'disconnected');
+});
+for (const mode of ['cached', 'reopened', 'restored']) test(`unarchive resumes the same ACP binding (${mode})`, async t => {
+  const h = await setup(t);
+  await h.host.catalog();
+  const { sessionId } = await h.select();
+  await h.host.warmups.get(sessionId);
+  const id = h.host.bindings.get(sessionId).id;
+  const previous = h.agents.get(sessionId);
+  previous.agent.followup({ id: 'before', role: 'user', content: [{ type: 'text', text: 'before archive' }] });
+  await previous.agent.whenIdle();
+  assert.equal(previous.events.findLast(e => e.type === 'turn/end')?.data.reason.kind, 'completed');
+  if (mode === 'cached') h.host.handles.delete(sessionId);
+  await h.archive(sessionId);
+  assert.equal(await h.host.manager.isLive({ ...h.host.identity, id }), false);
+  if (mode === 'restored') {
+    h.host.bindings.clear();
+    await h.host.restoreBindings();
+  }
+  assert.equal(h.host.bindings.get(sessionId)?.id, id);
+  const handle = mode === 'cached' ? previous : await h.ctx.agents.create(h.createdInputs.at(-1));
+  const driver = h.agents.get(sessionId).agent;
+  const message = { id: 'after-archive', role: 'user', content: [{ type: 'text', text: 'continue' }] };
+  const turns = () => driver.session.events.filter(e => e.type === 'turn/end');
+  const before = turns().length;
+  assert.equal(driver.readonly, true);
+  assert.throws(() => driver.followup(message), /历史记录|取消归档/);
+  await h.unarchive(sessionId);
+  assert.equal(driver.readonly, false);
+  driver.followup(message);
+  await driver.whenIdle();
+  assert.equal(turns().length, before + 1);
+  assert.equal(turns().at(-1).data.reason.kind, 'completed');
+  assert.equal((await h.host.manager.snapshot({ ...h.host.identity, id })).state, 'idle');
+  await handle.dispose();
 });
 test('failed post-publication creation closes its CLI and drops Host handles',async t=>{
  const h=await setup(t,{attachFails:true});await h.host.catalog();
