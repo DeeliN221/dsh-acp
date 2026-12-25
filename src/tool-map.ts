@@ -36,6 +36,7 @@ export interface ToolCallContent {
  * `rawInput`/`rawOutput` stay untyped because the engine chooses their shape.
  */
 export interface ToolCallUpdate {
+  name?: string;
   kind?: string;
   title?: string;
   status?: string;
@@ -157,4 +158,27 @@ export function toolResultBlocks(update?: ToolCallUpdate): readonly ToolResultTe
  */
 export function isSettledToolCall(update?: ToolCallUpdate): boolean {
   return update?.status === 'completed' || update?.status === 'failed';
+}
+
+export interface AgyQuestion {
+  id: string;
+  question: string;
+  options: { label: string }[];
+  multiSelect: boolean;
+}
+
+/** The ACP SDK may strip the nonstandard name, leaving only the title and rawInput. */
+export function agyQuestions(update: ToolCallUpdate): AgyQuestion[] | undefined {
+  if (update.name ? update.name !== 'ask_question' : update.title !== 'Run ask_question') return;
+  const items = (update.rawInput as { questions?: unknown } | null)?.questions;
+  if (!Array.isArray(items) || !items.length) return;
+  const questions: AgyQuestion[] = [];
+  for (const item of items) {
+    if (typeof item?.question !== 'string' || !item.question.trim()) return;
+    const options = item.options ?? [];
+    if (!Array.isArray(options) || !options.every(label => typeof label === 'string' && label.trim())) return;
+    questions.push({ id: String(questions.length + 1), question: item.question,
+      options: options.map(label => ({ label })), multiSelect: item.is_multi_select === true });
+  }
+  return questions;
 }

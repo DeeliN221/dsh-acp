@@ -45,6 +45,7 @@ interface HarnessOptions {
   readonly releaseBinding?: (binding: AcpBinding) => Promise<unknown> | unknown;
   readonly inputCtx?: FixtureContext;
   readonly scopeFactory?: (ctx: FixtureContext, key: unknown) => AcpScope;
+  readonly askQuestions?: AcpDriverDependencies['askQuestions'];
   readonly requestApproval?: (request: AcpApprovalRequest) => Promise<string>;
   readonly readImage?: NonNullable<AcpDriverDependencies['readImage']>;
   readonly resolveFilePath?: NonNullable<AcpDriverDependencies['resolveFilePath']>;
@@ -67,7 +68,7 @@ type Subscriber = (event: AcpManagerEvent) => void;
 
 // Explicit contract/barrier fixture, not a built DSH Session. It enforces event
 // ordering and projection-before-return, so tests cannot hide inbox or turn races.
-function harness({ bound = true, approval = async () => 'allowed-once', runtime: override, hostRuntime: hostOverride, releaseBinding, inputCtx, scopeFactory, requestApproval, readImage, resolveFilePath, permissionKnobs, initialize, state = 'idle', claim, handoffRoot, diagnostics, skillTool }: HarnessOptions = {}) {
+function harness({ bound = true, approval = async () => 'allowed-once', runtime: override, hostRuntime: hostOverride, releaseBinding, inputCtx, scopeFactory, askQuestions, requestApproval, readImage, resolveFilePath, permissionKnobs, initialize, state = 'idle', claim, handoffRoot, diagnostics, skillTool }: HarnessOptions = {}) {
   const events = [], live = [], frames = [], listeners = new Set<(event: AcpManagerEvent) => void>(), calls = [], approvals = [];
   let inbox = { 'next-turn': [], 'next-step': [], ...(claim === undefined ? {} : { claim }) }, model = { pending: null, lastUsed: null }, openTurn = null, openStep = null;
   const binding: FixtureBinding = { id: 'plugin-session', dshSessionId: 'dsh-session', userId: 'alice', device: 'nas', engine: 'copilot', cwd: '/work', modelId: 'claude-real', displayName: 'Claude Real', state, ...(initialize === undefined ? {} : { initialize }) };
@@ -124,7 +125,7 @@ function harness({ bound = true, approval = async () => 'allowed-once', runtime:
   function terminal(data: AcpPromptResult = { stopReason: 'end_turn' }) {
     emit('turn_finished', data); const previous = active; active = null; previous?.resolve();
   }
-  const provider = createAcpDriverProvider({ manager, releaseBinding, ...(readImage===undefined?{}:{readImage}), ...(resolveFilePath===undefined?{}:{resolveFilePath}), ...(permissionKnobs===undefined?{}:{permissionKnobs}), requestApproval: requestApproval ?? (input => ctx.approval.request(input)), lookupBinding: () => bound ? binding : undefined, subscribe: (_binding, listener) => { listeners.add(listener); return () => listeners.delete(listener); }, runtime,
+  const provider = createAcpDriverProvider({ manager, releaseBinding, ...(askQuestions ? { askQuestions } : {}), ...(readImage===undefined?{}:{readImage}), ...(resolveFilePath===undefined?{}:{resolveFilePath}), ...(permissionKnobs===undefined?{}:{permissionKnobs}), requestApproval: requestApproval ?? (input => ctx.approval.request(input)), lookupBinding: () => bound ? binding : undefined, subscribe: (_binding, listener) => { listeners.add(listener); return () => listeners.delete(listener); }, runtime,
     ...(handoffRoot===undefined?{}:{handoffRoot}),
     ...(diagnostics===undefined?{}:{recordDiagnostic: (kind, detail) => { diagnostics.push({ kind, detail: { ...detail } }); }}),
     skillTool: skillTool ?? (() => 'dsh_skill'),
@@ -1060,4 +1061,64 @@ test('an archived binding stays read-only and never sends', () => {
   assert.throws(() => h.driver.followup(message('too late')), /仅保留历史记录/);
   assert.throws(() => h.driver.inject(message('context')), /仅保留历史记录/);
   assert.equal(h.calls.length, 0);
+});
+
+
+const askUpdate = { sessionUpdate: 'tool_call', toolCallId: 'ask', title: 'Run ask_question', kind: 'other',
+  status: 'in_progress', rawInput: { questions: [
+    { question: '颜色', options: ['红', '蓝'], is_multi_select: false },
+    { question: '水果', options: ['苹果', '梨'], is_multi_select: true },
+  ] } };
+
+function startAgy(askQuestions: HarnessOptions['askQuestions']) {
+  const h = harness({ askQuestions });
+  h.binding.engine = 'agy';
+  h.driver.model.select({ execution: 'acp', provider: 'acp:agy', model: h.binding.modelId });
+  h.driver.followup(message('请选择'));
+  return h;
+}
+
+test('agy pending ask_question opens one native card and returns one ordered reply', async () => {
+  const requests = [];
+  const h = startAgy(async request => {
+    requests.push(request);
+    return { answers: [{ id: '2', selected: ['苹果', '梨'], custom: '香蕉' }, { id: '1', selected: ['蓝'] }] };
+  });
+  await checkpoint();
+  h.emit('session_update', askUpdate);
+  h.emit('session_update', { ...askUpdate, sessionUpdate: 'tool_call_update', status: 'pending' });
+  h.emit('session_update', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '颜色和水果' } });
+  h.terminal();
+  await settle();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].agent, h.driver);
+  assert.equal(requests[0].questions[1].multiSelect, true);
+  assert.deepEqual(requests[0].questions[0].options, [{ label: '红' }, { label: '蓝' }]);
+  assert.equal(h.events.find(e => e.type === 'tool/call').data.name, 'ask_user_question');
+  assert.deepEqual(h.calls[1].text, [{ type: 'text', text: '1. 蓝\n2. 苹果、梨、香蕉' }]);
+  h.emit('session_update', { ...askUpdate, sessionUpdate: 'tool_call_update', status: 'completed' });
+  h.terminal();
+  await h.driver.whenIdle();
+  assert.deepEqual(h.events.filter(e => e.type === 'tool/result').map(e => e.data.message.isError), [false]);
+  assert.equal(h.calls.length, 2);
+});
+
+for (const scenario of ['skip', 'unavailable', 'settled', 'cancel']) test(`agy question ${scenario} sends no invented answer`, async () => {
+  let asked = false;
+  const h = startAgy(async ({ signal }) => {
+    asked = true;
+    if (scenario === 'unavailable') throw Error('NO_PROVIDER');
+    if (scenario === 'cancel') await new Promise(resolve => signal.addEventListener('abort', resolve));
+    return { answers: [{ id: '1', selected: [] }] };
+  });
+  await checkpoint();
+  h.emit('session_update', askUpdate);
+  if (scenario === 'settled') h.emit('session_update', { sessionUpdate: 'tool_call_update', toolCallId: 'ask', status: 'completed' });
+  h.terminal();
+  await settle();
+  if (scenario === 'cancel') h.driver.cancel({ kind: 'user' });
+  await h.driver.whenIdle();
+  assert.equal(asked, scenario !== 'settled');
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.events.filter(e => e.type === 'tool/result').length, 1);
 });

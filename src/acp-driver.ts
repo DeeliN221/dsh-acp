@@ -4,8 +4,8 @@ import type { AgentStatus, AssistantStreamFrame, CancelOptions, InboxTarget } fr
 import type { AgentCancelCause, SessionEvent, SessionEventMap, SessionId, SessionSeq, SurfaceIntent } from '@deepseek-ai/dsh-session';
 import { diagnosticMessage, subscriptionFailure } from './subscription-messages.ts';
 import { sessionPermission, autoAllows } from './permission-policy.ts';
-import type { ToolCallUpdate } from './tool-map.ts';
-import { nativeToolName, nativeArguments, toolResultBlocks, isSettledToolCall } from './tool-map.ts';
+import type { AgyQuestion, ToolCallUpdate } from './tool-map.ts';
+import { agyQuestions, nativeToolName, nativeArguments, toolResultBlocks, isSettledToolCall } from './tool-map.ts';
 import {
   HANDOFF_SUMMARY_MAX_CHARS, artifactPaths, buildHandoffDigest, handoffFileName, handoffMessages, renderHandoffTranscript,
   transcriptEntries, writeHandoffTranscript,
@@ -463,6 +463,8 @@ export interface AcpDriverDependencies {
   readonly lookupBinding: (id: string) => AcpBinding | undefined;
   readonly permissionKnobs?: (session: AcpSessionPort) => AcpPermissionKnobs | undefined;
   readonly releaseBinding?: (binding: AcpBinding) => Promise<unknown> | unknown;
+  readonly askQuestions?: (request: { agent: AcpAgentDriver; signal: AbortSignal; questions: AgyQuestion[] }) =>
+    Promise<{ answers: { id: string; selected: string[]; custom?: string }[] }>;
   readonly requestApproval: (request: AcpApprovalRequest) => Promise<string>;
   readonly readImage?: (attachment: AttachmentRef) => Promise<{ readonly data: string; readonly mimeType: string }>;
   readonly resolveFilePath?: (attachment: AcpFileAttachmentRef) => string | undefined;
@@ -928,6 +930,7 @@ class TurnSteps {
   declare contextWindow: number;
   /** Tool calls advertised in the open step that have not settled yet. */
   declare outstanding: Set<Llm.ToolCallId>;
+  readonly questions = new Map<Llm.ToolCallId, AgyQuestion[]>();
   constructor(driver: AcpAgentDriver, turn: number, selection: AcpModelSelection) { this.driver = driver; this.turn = turn; this.selection = selection; this.step = 0; this.live = null; this.hasTool = false; this.estimated = 0; this.context = null; this.contextWindow = 0; this.outstanding = new Set(); }
   open(): void {
     this.step += 1;
@@ -1025,8 +1028,11 @@ class TurnSteps {
     if (seen.has(update.toolCallId)) return;
     seen.add(update.toolCallId);
     this.hasTool = true;
-    const name = nativeToolName(update);
-    const args = nativeArguments(update);
+    const questions = this.selection.provider === 'acp:agy' ? agyQuestions(update) : undefined;
+    if (questions) this.questions.set(update.toolCallId, questions);
+    const name = questions ? 'ask_user_question' : nativeToolName(update);
+    const args = questions ? JSON.stringify({ questions: questions.map(({ multiSelect, ...q }) =>
+      ({ ...q, multi_select: multiSelect })) }) : nativeArguments(update);
     // The stored format only accepts a `tool/call` whose assistant message
     // already advertised it, so the advertisement is committed first.
     const advertised = this.driver.runtime.createAssistantMessage({
@@ -1045,6 +1051,7 @@ class TurnSteps {
     // A step that closed before the engine reported settles the call itself, so
     // a late report is dropped rather than reopened in a later step.
     if (!this.outstanding.delete(update.toolCallId)) return;
+    this.questions.delete(update.toolCallId);
     settled.add(update.toolCallId);
     const message = this.driver.runtime.createToolResultMessage({
       callId: update.toolCallId,
@@ -1052,6 +1059,38 @@ class TurnSteps {
       isError: update.status === 'failed',
     });
     this.driver.session.append('tool/result', { turn: this.turn, step: this.step, message }, { surfaceOp: 'append' });
+  }
+  // agy ends its prompt while ask_question is pending. The answer is its next
+  // prompt, not a permission decision. Keep the native turn open until answered.
+  async answerQuestions(signal: AbortSignal): Promise<void> {
+    const replies: string[] = [];
+    for (const [callId, questions] of this.questions) {
+      let result;
+      try {
+        result = await this.driver.dependencies.askQuestions?.({ agent: this.driver, signal, questions });
+      } catch (error) {
+        signal.throwIfAborted();
+        if ((error as { code?: string })?.code === 'ASK_CANCELLED') result = { answers: [] };
+      }
+      signal.throwIfAborted();
+      // agy also emits the numbered question as normal text for clients without a provider.
+      const message = this.driver.runtime.createToolResultMessage({ callId, isError: !result,
+        content: [{ type: 'text', text: result ? JSON.stringify(result) : '选择卡暂不可用，请直接回复文字。' }] });
+      this.driver.session.append('tool/result', { turn: this.turn, step: this.step, message }, { surfaceOp: 'append' });
+      this.outstanding.delete(callId);
+      if (!result) continue;
+      for (const q of questions) {
+        const answer = result.answers.find(item => item.id === q.id);
+        if (!answer) continue;
+        const text = [...answer.selected, answer.custom?.trim()].filter(Boolean).join('、');
+        if (text) replies.push(questions.length === 1 ? text : `${q.id}. ${text}`);
+      }
+    }
+    this.questions.clear();
+    if (replies.length) this.driver.inbox.prepend('next-turn', {
+      id: randomUUID() as unknown as Llm.MessageId, role: 'user', source: { kind: 'user' },
+      content: [{ type: 'text', text: replies.join('\n') }],
+    });
   }
   /**
    * Settle every call the open step advertised but never resolved.
@@ -1072,6 +1111,7 @@ class TurnSteps {
       this.driver.session.append('tool/result', { turn: this.turn, step: this.step, message }, { surfaceOp: 'append' });
     }
     this.outstanding.clear();
+    this.questions.clear();
   }
 }
 
@@ -1590,6 +1630,7 @@ export class AcpAgentDriver {
           turn, step: steps.step, engine: b!.engine, kind: 'usage', usage: clone(result.usage), context: steps.context ?? null,
         });
       }
+      if (result.stopReason === 'end_turn' && steps.questions.size) await steps.answerQuestions(signal);
       steps.close(outcome, usage, steps.context?.used);
     } catch (error) {
       const cause = signal.aborted ? signal.reason : null;
@@ -2036,6 +2077,7 @@ export class AcpAgentDriver {
             turn, step: steps.step, engine: binding.engine, kind: 'usage', usage: clone(result.usage), context: steps.context ?? null,
           });
         }
+        if (result.stopReason === 'end_turn' && steps.questions.size) await steps.answerQuestions(signal);
         steps.close(outcome, usage, steps.context?.used);
         if (lastDaemonSeq > 0) {
           void this.dependencies.manager.ackTurn?.({ id: binding.id, turnId: daemonTurnId, seq: lastDaemonSeq }).catch(() => {});

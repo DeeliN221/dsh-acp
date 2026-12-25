@@ -626,6 +626,10 @@ export class MainChatAcp extends Service {
       releaseBinding: (binding: Binding) => this.releaseBinding(binding),
       // Driver scope belongs to AgentLoop, whose dependencies do not include approval.
       // Keep service access in this Host's declared context; pass the actual agent unchanged.
+      askQuestions: (request: Parameters<NonNullable<AcpDriverDependencies['askQuestions']>>[0]) => {
+        const service = this.host.get('userQuestions', false) as { ask: NonNullable<AcpDriverDependencies['askQuestions']> } | undefined;
+        return service?.ask(request);
+      },
       requestApproval: (request: unknown) => this.host.approval.request(request),
       // The driver has no attachment service of its own; the Host resolves the
       // image bytes and read-only file paths it already admitted for this Session.
